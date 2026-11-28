@@ -54,7 +54,7 @@ type Replay = {
   authored: Map<string, { group: GroupId; events: Event[] }>;
 };
 type Body =
-  | { op: "create"; id: GroupId; model: string; members: Member[] }
+  | { op: "create"; model: string; members: Member[] }
   | { op: "set"; identity: PublicIdentity; role: Role }
   | { op: "remove"; identity: PublicIdentity; epoch: number }
   | { op: "events"; events: Event[]; version: number };
@@ -163,7 +163,11 @@ class ConcordDocument<S extends Json> {
       throw new Error("A group keeps at least one admin");
     }
     const entries = [
-      await sealGroup({ op: "set", identity: target, role: options.role }, currentEpoch(group)),
+      await sealGroup(
+        group.id,
+        { op: "set", identity: target, role: options.role },
+        currentEpoch(group),
+      ),
     ];
     if (!existing) {
       // A new member receives every epoch, so they can read the whole history.
@@ -189,7 +193,7 @@ class ConcordDocument<S extends Json> {
       .filter((member) => member.identity.id !== target.id)
       .map((member) => member.identity);
     await this.#append([
-      await sealGroup({ op: "remove", identity: existing.identity, epoch }, next),
+      await sealGroup(group.id, { op: "remove", identity: existing.identity, epoch }, next),
       await sealWrap(group.id, { [epoch]: secret }, remaining),
     ]);
   }
@@ -247,7 +251,7 @@ class ConcordDocument<S extends Json> {
       }
     }
     const body: Body = { op: "events", events, version: this.#model.version };
-    await this.#append([await sealGroup(body, currentEpoch(group))]);
+    await this.#append([await sealGroup(group.id, body, currentEpoch(group))]);
     this.#draft = null;
   }
 
@@ -422,7 +426,7 @@ async function applyRecord<S extends Json>(
   replay: Replay,
 ): Promise<void> {
   if (body.op === "create") {
-    if (replay.groups.has(groupId) || epoch !== 0 || body.id !== groupId) {
+    if (replay.groups.has(groupId) || epoch !== 0) {
       throw new Rejected("authority", "Invalid group creation");
     }
     if (
@@ -502,8 +506,13 @@ async function openGroupEntry(
   for (const [group, epochs] of candidates) {
     for (const [epoch, secrets] of epochs) {
       for (const secret of secrets) {
+        // A wrap labels its keys with a group, but the label is the sender's claim. A record
+        // names its own group inside the ciphertext, and a key only opens records of the group
+        // it was wrapped for, so a key relabelled as another group's cannot reassign records.
         const opened = await tryDecrypt(payload, secret);
-        if (opened !== undefined) return { group, epoch, secret, body: opened };
+        if (isRecord(opened) && opened.group === group) {
+          return { group, epoch, secret, body: opened };
+        }
       }
     }
   }
@@ -528,15 +537,17 @@ async function createEntries(
   const epoch = { secret, recipient: await identityToRecipient(secret) };
   return [
     await sealGroup(
-      { op: "create", id, model, members: [{ identity: creator, role: "admin" }] },
+      id,
+      { op: "create", model, members: [{ identity: creator, role: "admin" }] },
       epoch,
     ),
     await sealWrap(id, { 0: secret }, [creator]),
   ];
 }
 
-async function sealGroup(body: Body, epoch: Epoch): Promise<Uint8Array> {
-  return encrypt(encoder.encode(JSON.stringify({ concord: 1, ...body })), [epoch.recipient]);
+async function sealGroup(group: GroupId, body: Body, epoch: Epoch): Promise<Uint8Array> {
+  const plaintext = JSON.stringify({ concord: 1, group, ...body });
+  return encrypt(encoder.encode(plaintext), [epoch.recipient]);
 }
 
 async function sealWrap(
@@ -583,15 +594,9 @@ function readBody(value: unknown): Body {
     }
   }
   try {
-    if (
-      value.op === "create" &&
-      isGroupId(value.id) &&
-      typeof value.model === "string" &&
-      Array.isArray(value.members)
-    ) {
+    if (value.op === "create" && typeof value.model === "string" && Array.isArray(value.members)) {
       return {
         op: "create",
-        id: value.id,
         model: value.model,
         members: value.members.map(readMember),
       };

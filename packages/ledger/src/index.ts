@@ -260,8 +260,7 @@ function digest(domain: string, value: string): string {
   return hex.encode(sha256(encoder.encode(`${domain}\0${value}`)));
 }
 
-// Validates and copies a batch before any of it is staged. Nonces must be unique
-// within the commit, including against entries already staged.
+// The whole batch is checked first, so one bad entry leaves the draft unchanged.
 function prepareEntries(
   inputs: readonly EntryInput[],
   parent: string | null,

@@ -56,8 +56,8 @@ async function forge(bytes: Uint8Array, signer: Identity, payloads: Uint8Array[]
   return (await writer.commit()).export();
 }
 
-async function sealRecord(body: Record<string, Json>, secret: string) {
-  const json = JSON.stringify({ concord: 1, ...body });
+async function sealRecord(group: string, body: Record<string, Json>, secret: string) {
+  const json = JSON.stringify({ concord: 1, group, ...body });
   return encrypt(encoder.encode(json), [await identityToRecipient(secret)]);
 }
 
@@ -184,7 +184,7 @@ test("replay rejects writes by non-members, obsolete epochs and non-admins", asy
     ],
   ];
   for (const [index, [signer, body, secret]] of cases.entries()) {
-    const forged = await forge(bytes, signer, [await sealRecord(body, secret)]);
+    const forged = await forge(bytes, signer, [await sealRecord(team, body, secret)]);
     const alices = await openDocument(forged, { model: notes, identity: alice });
     expect(alices.state(team)).toEqual({ notes: {} });
     expect(alices.groups.find((group) => group.id === team)?.members).toHaveLength(2);
@@ -210,7 +210,7 @@ test("replay rejects a role change on an obsolete epoch and removing the last ad
   const keys = (await keysOf(bytes, alice)).get(team)!;
 
   const obsolete = await forge(bytes, alice, [
-    await sealRecord({ op: "set", identity: bob.publicIdentity, role: "admin" }, keys["0"]),
+    await sealRecord(team, { op: "set", identity: bob.publicIdentity, role: "admin" }, keys["0"]),
   ]);
   const afterObsolete = await openDocument(obsolete, { model: notes, identity: alice });
   expect(afterObsolete.rejected).toEqual([expect.objectContaining({ reason: "authority" })]);
@@ -223,7 +223,7 @@ test("replay rejects a role change on an obsolete epoch and removing the last ad
 
   const next = await generateX25519Identity();
   const lastAdmin = await forge(bytes, alice, [
-    await sealRecord({ op: "remove", identity: alice.publicIdentity, epoch: 2 }, next),
+    await sealRecord(team, { op: "remove", identity: alice.publicIdentity, epoch: 2 }, next),
     await encrypt(
       encoder.encode(JSON.stringify({ concord: 1, group: team, epochs: { 2: next } })),
       [alice.publicIdentity],
@@ -242,6 +242,7 @@ test("a commit whose events fail reduce is rejected whole, and later commits sti
   const group = doc.groups[0].id;
   const secret = (await keysOf(doc.export(), alice)).get(group)!["0"];
   const bad = await sealRecord(
+    group,
     {
       op: "events",
       events: [put("1", "kept?"), { type: "note.remove", data: { id: "missing" } }],
@@ -314,6 +315,7 @@ test("a forged key wrap and an unsolicited group carry no authority", async () =
     [bob.publicIdentity],
   );
   const removal = await sealRecord(
+    team,
     { op: "remove", identity: alice.publicIdentity, epoch: 1 },
     fake,
   );
@@ -349,9 +351,9 @@ test("a member cannot take over a group with a fake key for an epoch others hold
       [bob.publicIdentity],
     ),
     await sealRecord(
+      team,
       {
         op: "create",
-        id: team,
         model: "notes",
         members: [{ identity: mallory.publicIdentity, role: "admin" }],
       },
@@ -359,7 +361,7 @@ test("a member cannot take over a group with a fake key for an epoch others hold
     ),
   ]);
   const withEvent = await forge(forged, mallory, [
-    await sealRecord({ op: "events", events: [put("1", "from mallory")], version: 1 }, fake),
+    await sealRecord(team, { op: "events", events: [put("1", "from mallory")], version: 1 }, fake),
   ]);
 
   const [bobs, alices] = await Promise.all(
@@ -369,6 +371,35 @@ test("a member cannot take over a group with a fake key for an epoch others hold
   expect(bobs.groups.find((g) => g.id === team)?.members).toHaveLength(3);
   expect(bobs.state(team)).toEqual(alices.state(team));
   expect(bobs.rejected.map((r) => r.reason)).toEqual(["authority", "authority"]);
+});
+
+test("a key relabelled as another group's does not move that group's records", async () => {
+  const { alice, bob, carol } = await people();
+  const doc = await createDocument({ model: notes, identity: alice });
+  const main = doc.groups[0].id;
+  const team = await doc.createGroup();
+  for (const identity of [bob, carol]) {
+    await doc.setMember(identity.publicIdentity, { group: main, role: "member" });
+    await doc.setMember(identity.publicIdentity, { group: team, role: "member" });
+  }
+  doc.stage(put("1", "private"), { group: team });
+  await doc.commit();
+  const bytes = doc.export();
+
+  const teamKey = (await keysOf(bytes, bob)).get(team)!["0"];
+  const relabelled = await forge(bytes, bob, [
+    await encrypt(
+      encoder.encode(JSON.stringify({ concord: 1, group: main, epochs: { 0: teamKey } })),
+      [carol.publicIdentity],
+    ),
+  ]);
+  const [carols, alices] = await Promise.all(
+    [carol, alice].map((identity) => openDocument(relabelled, { model: notes, identity })),
+  );
+  expect(carols.groups.map((g) => g.id).sort()).toEqual([main, team].sort());
+  expect(carols.state(team)).toEqual({ notes: { 1: "private" } });
+  expect(carols.state(team)).toEqual(alices.state(team));
+  expect(carols.rejected).toEqual([]);
 });
 
 test("a fake key planted for the next epoch does not displace the real one", async () => {
@@ -390,7 +421,7 @@ test("a fake key planted for the next epoch does not displace the real one", asy
   later.stage(put("1", "after removal"), { group: team });
   await later.commit();
   const withFakeEvent = await forge(later.export(), mallory, [
-    await sealRecord({ op: "events", events: [put("2", "fake epoch")], version: 1 }, fake),
+    await sealRecord(team, { op: "events", events: [put("2", "fake epoch")], version: 1 }, fake),
   ]);
 
   const [bobs, alices] = await Promise.all(

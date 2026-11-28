@@ -8,7 +8,6 @@ import { createDocument, defineModel, openDocument } from "@ternent/concord";
 
 const bytes = (text) => new TextEncoder().encode(text);
 
-// Identity: create, back up, restore, recover, sign and verify.
 const alice = await createIdentity();
 const restored = await restoreIdentity(alice.export());
 assert.deepEqual(restored.publicIdentity, alice.publicIdentity);
@@ -18,12 +17,10 @@ assert.equal(await verify(alice.publicIdentity, bytes("changed"), signature), fa
 const words = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 assert.equal((await recoverIdentity(words, "TREZOR")).publicIdentity.publicKey, "6IBjlSqvqPfmXohZXC-oqbjX71wHutV9vvrRtw5VrUE");
 
-// Seal: a detached proof checks signature and hash separately.
 const proof = await createSealProof({ signer: alice, subject: { hash: await createSealHash(bytes("artifact")) } });
 assert.deepEqual(await verifySealProof(proof, bytes("artifact")), { valid: true, signatureValid: true, hashMatch: true });
 assert.equal((await verifySealProof(proof, bytes("other"))).hashMatch, false);
 
-// Armour: identities, a native group key and a passphrase.
 const bob = await createIdentity();
 const ciphertext = await encrypt(bytes("shared"), [alice.publicIdentity, bob.publicIdentity]);
 assert.deepEqual(await decrypt(ciphertext, bob), bytes("shared"));
@@ -31,7 +28,6 @@ const locked = await encrypt(bytes(alice.export()), { passphrase: "correct horse
 assert.equal(new TextDecoder().decode(await decrypt(locked, { passphrase: "correct horse" })), alice.export());
 await assert.rejects(decrypt(ciphertext, await createIdentity()));
 
-// Ledger: the saved v2 vector opens with its IDs, and a written history round-trips.
 const ledgerVector = JSON.parse(readFileSync("ledger-vector.json", "utf8"));
 const canonical = (value) =>
   Array.isArray(value)
@@ -46,7 +42,6 @@ writer.append({ kind: "note", payload: { text: "hello" } });
 const history = await writer.commit();
 assert.equal((await openLedger(history.export())).compare(history), "equal");
 
-// Concord: the saved vector opens for each identity, and a new document with a group works.
 const notes = defineModel({
   id: "notes",
   version: 1,

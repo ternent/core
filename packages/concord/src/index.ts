@@ -43,7 +43,9 @@ type GroupState = {
 };
 type Replay = {
   groups: Map<GroupId, GroupState>;
-  candidates: Map<GroupId, Map<number, string>>;
+  // Every key wrapped to this identity, per group and epoch. Several keys can claim one
+  // epoch; only the one an accepted record established has authority.
+  candidates: Map<GroupId, Map<number, string[]>>;
   // Entries that are key wraps to this identity; they are not group records.
   wraps: Set<string>;
   rejected: Rejection[];
@@ -360,8 +362,11 @@ async function discover(commit: Commit, identity: Identity, replay: Replay): Pro
     const wrap = readWrap(opened);
     if (!wrap) continue;
     replay.wraps.add(entry.id);
-    const known = replay.candidates.get(wrap.group) ?? new Map<number, string>();
-    for (const [epoch, secret] of wrap.epochs) known.set(epoch, secret);
+    const known = replay.candidates.get(wrap.group) ?? new Map<number, string[]>();
+    for (const [epoch, secret] of wrap.epochs) {
+      const secrets = known.get(epoch) ?? [];
+      if (!secrets.includes(secret)) known.set(epoch, [...secrets, secret]);
+    }
     replay.candidates.set(wrap.group, known);
   }
 }
@@ -446,8 +451,8 @@ async function applyRecord<S extends Json>(
 
   if (body.op === "events") {
     if (!author) throw new Rejected("authority", "The author is not a member");
-    if (epoch !== group.current)
-      throw new Rejected("authority", "Encrypted to an epoch that is not current");
+    if (!isCurrentKey(group, epoch, secret))
+      throw new Rejected("authority", "Not encrypted to the group's current key");
     if (body.version > model.version) {
       group.unsupported = `Group ${groupId} needs model version ${body.version}`;
       return;
@@ -468,8 +473,8 @@ async function applyRecord<S extends Json>(
   const target = group.members.get(body.identity.id);
 
   if (body.op === "set") {
-    if (epoch !== group.current)
-      throw new Rejected("authority", "Encrypted to an epoch that is not current");
+    if (!isCurrentKey(group, epoch, secret))
+      throw new Rejected("authority", "Not encrypted to the group's current key");
     if (target?.role === body.role) throw new Rejected("authority", "No change");
     if (target?.role === "admin" && lastAdmin(group, target.identity.id)) {
       throw new Rejected("authority", "A group keeps at least one admin");
@@ -495,9 +500,11 @@ async function openGroupEntry(
   candidates: Replay["candidates"],
 ): Promise<{ group: GroupId; epoch: number; secret: string; body: unknown } | undefined> {
   for (const [group, epochs] of candidates) {
-    for (const [epoch, secret] of epochs) {
-      const opened = await tryDecrypt(payload, secret);
-      if (opened !== undefined) return { group, epoch, secret, body: opened };
+    for (const [epoch, secrets] of epochs) {
+      for (const secret of secrets) {
+        const opened = await tryDecrypt(payload, secret);
+        if (opened !== undefined) return { group, epoch, secret, body: opened };
+      }
     }
   }
   return undefined;
@@ -650,6 +657,10 @@ function currentEpoch(group: GroupState): Epoch {
   return epoch;
 }
 
+function isCurrentKey(group: GroupState, epoch: number, secret: string): boolean {
+  return epoch === group.current && group.epochs.get(epoch)?.secret === secret;
+}
+
 function lastAdmin(group: GroupState, id: string): boolean {
   return ![...group.members.values()].some(
     (member) => member.role === "admin" && member.identity.id !== id,
@@ -672,7 +683,8 @@ function cloneReplay(replay: Replay): Replay {
   };
 }
 
-// Compares JSON values regardless of object key order.
+// A squash can build the same state with keys in another order, so comparing
+// JSON strings would reject a squash that changed nothing.
 function sameJson(a: unknown, b: unknown): boolean {
   if (Array.isArray(a) || Array.isArray(b)) {
     return (

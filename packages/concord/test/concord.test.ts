@@ -61,7 +61,7 @@ async function sealRecord(body: Record<string, Json>, secret: string) {
   return encrypt(encoder.encode(json), [await identityToRecipient(secret)]);
 }
 
-// The epoch secrets wrapped to `identity`, read directly from the bytes.
+// The public API never exposes key material, so forging tests read wraps directly.
 async function keysOf(bytes: Uint8Array, identity: Identity) {
   const keys = new Map<string, Record<string, string>>();
   for (const commit of (await openLedger(bytes)).commits) {
@@ -330,6 +330,76 @@ test("a forged key wrap and an unsolicited group carry no authority", async () =
   expect(alices.groups.map((group) => group.id)).toContain(own);
   expect(alices.groups.find((group) => group.id === team)?.members).toHaveLength(2);
   expect(alices.groups.find((group) => group.default)?.members).toHaveLength(1);
+});
+
+test("a member cannot take over a group with a fake key for an epoch others hold", async () => {
+  const { alice, bob, mallory } = await people();
+  const doc = await createDocument({ model: notes, identity: alice });
+  const team = await doc.createGroup();
+  await doc.setMember(bob.publicIdentity, { group: team, role: "member" });
+  await doc.setMember(mallory.publicIdentity, { group: team, role: "member" });
+  doc.stage(put("1", "from alice"), { group: team });
+  await doc.commit();
+  const bytes = doc.export();
+
+  const fake = await generateX25519Identity();
+  const forged = await forge(bytes, mallory, [
+    await encrypt(
+      encoder.encode(JSON.stringify({ concord: 1, group: team, epochs: { 0: fake } })),
+      [bob.publicIdentity],
+    ),
+    await sealRecord(
+      {
+        op: "create",
+        id: team,
+        model: "notes",
+        members: [{ identity: mallory.publicIdentity, role: "admin" }],
+      },
+      fake,
+    ),
+  ]);
+  const withEvent = await forge(forged, mallory, [
+    await sealRecord({ op: "events", events: [put("1", "from mallory")], version: 1 }, fake),
+  ]);
+
+  const [bobs, alices] = await Promise.all(
+    [bob, alice].map((identity) => openDocument(withEvent, { model: notes, identity })),
+  );
+  expect(bobs.state(team)).toEqual({ notes: { 1: "from alice" } });
+  expect(bobs.groups.find((g) => g.id === team)?.members).toHaveLength(3);
+  expect(bobs.state(team)).toEqual(alices.state(team));
+  expect(bobs.rejected.map((r) => r.reason)).toEqual(["authority", "authority"]);
+});
+
+test("a fake key planted for the next epoch does not displace the real one", async () => {
+  const { alice, bob, carol, mallory } = await people();
+  const doc = await createDocument({ model: notes, identity: alice });
+  const team = await doc.createGroup();
+  for (const identity of [bob, carol, mallory]) {
+    await doc.setMember(identity.publicIdentity, { group: team, role: "member" });
+  }
+  const fake = await generateX25519Identity();
+  const planted = await forge(doc.export(), mallory, [
+    await encrypt(
+      encoder.encode(JSON.stringify({ concord: 1, group: team, epochs: { 1: fake } })),
+      [bob.publicIdentity],
+    ),
+  ]);
+  const later = await openDocument(planted, { model: notes, identity: alice });
+  await later.removeMember(carol.publicIdentity, { group: team });
+  later.stage(put("1", "after removal"), { group: team });
+  await later.commit();
+  const withFakeEvent = await forge(later.export(), mallory, [
+    await sealRecord({ op: "events", events: [put("2", "fake epoch")], version: 1 }, fake),
+  ]);
+
+  const [bobs, alices] = await Promise.all(
+    [bob, alice].map((identity) => openDocument(withFakeEvent, { model: notes, identity })),
+  );
+  expect(bobs.state(team)).toEqual({ notes: { 1: "after removal" } });
+  expect(bobs.state(team)).toEqual(alices.state(team));
+  expect(bobs.groups.find((g) => g.id === team)?.members).toHaveLength(3);
+  expect(bobs.rejected).toEqual([expect.objectContaining({ reason: "authority" })]);
 });
 
 test("each group pins its model, and a newer version refuses only that group", async () => {

@@ -11,8 +11,7 @@ repeatable, and useful to both people and agents.
 
 - Prefer Oxfmt for formatting and Oxlint for JavaScript/TypeScript linting.
   Use installed, repository-configured versions; verify capabilities before
-  depending on flags or rules. The active workspace uses Vite+ Oxlint through
-  `pnpm lint`; excluded packages remain outside that check until migrated or retired.
+  depending on flags or rules. The active workspace uses Vite+ Oxlint through `pnpm lint`.
 - Encode repeatable mechanical rules in tooling when practical. Spend review
   attention on contracts, behavior, and design decisions.
 - Use diagnostics to drive small corrections. Review automatic fixes and scope

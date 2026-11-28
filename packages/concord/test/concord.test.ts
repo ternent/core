@@ -236,6 +236,152 @@ test("replay rejects a role change on an obsolete epoch and removing the last ad
   expect(afterLastAdmin.groups.find((g) => g.id === team)?.members).toHaveLength(2);
 });
 
+test("replay rejects a group created for someone else, at a later epoch, or two records at once", async () => {
+  const { alice, mallory } = await people();
+  const doc = await createDocument({ model: notes, identity: alice });
+  const main = doc.groups[0].id;
+  const bytes = doc.export();
+  const forgedGroup = `group:${base64urlnopad.encode(new Uint8Array(16).fill(7))}`;
+
+  for (const [epoch, admin] of [
+    [0, alice],
+    [1, mallory],
+  ] as const) {
+    const key = await generateX25519Identity();
+    const forged = await forge(bytes, mallory, [
+      await sealRecord(
+        forgedGroup,
+        {
+          op: "create",
+          model: "notes",
+          members: [{ identity: admin.publicIdentity, role: "admin" }],
+        },
+        key,
+      ),
+      await encrypt(
+        encoder.encode(
+          JSON.stringify({ concord: 1, group: forgedGroup, epochs: { [epoch]: key } }),
+        ),
+        [alice.publicIdentity, mallory.publicIdentity],
+      ),
+    ]);
+    for (const identity of [alice, mallory]) {
+      const opened = await openDocument(forged, { model: notes, identity });
+      expect(opened.groups.map((g) => g.id)).not.toContain(forgedGroup);
+      expect(opened.rejected).toEqual([
+        expect.objectContaining({ group: forgedGroup, reason: "authority" }),
+      ]);
+    }
+  }
+
+  const key = (await keysOf(bytes, alice)).get(main)!["0"];
+  const twoRecords = await forge(bytes, alice, [
+    await sealRecord(main, { op: "events", events: [put("1", "first")], version: 1 }, key),
+    await sealRecord(main, { op: "events", events: [put("2", "second")], version: 1 }, key),
+  ]);
+  const opened = await openDocument(twoRecords, { model: notes, identity: alice });
+  expect(opened.state()).toEqual({ notes: {} });
+  expect(opened.rejected).toEqual([
+    expect.objectContaining({
+      group: main,
+      reason: "authority",
+      message: "A commit holds one record per group",
+    }),
+  ]);
+});
+
+test("replay rejects unknown groups, non-members holding the key, no-op roles and bad removals", async () => {
+  const { alice, bob, carol, mallory } = await people();
+  const doc = await createDocument({ model: notes, identity: alice });
+  const team = await doc.createGroup();
+  await doc.setMember(bob.publicIdentity, { group: team, role: "member" });
+  const bytes = doc.export();
+  const current = (await keysOf(bytes, alice)).get(team)!["0"];
+  const unknown = `group:${base64urlnopad.encode(new Uint8Array(16).fill(9))}`;
+  const unknownKey = await generateX25519Identity();
+
+  const cases: [Identity, Uint8Array[], string][] = [
+    [
+      mallory,
+      [
+        await sealRecord(
+          unknown,
+          { op: "events", events: [put("x", "y")], version: 1 },
+          unknownKey,
+        ),
+        await encrypt(
+          encoder.encode(JSON.stringify({ concord: 1, group: unknown, epochs: { 0: unknownKey } })),
+          [alice.publicIdentity],
+        ),
+      ],
+      "Unknown group",
+    ],
+    [
+      carol,
+      [await sealRecord(team, { op: "events", events: [put("x", "carol")], version: 1 }, current)],
+      "The author is not a member",
+    ],
+    [
+      alice,
+      [
+        await sealRecord(
+          team,
+          { op: "set", identity: bob.publicIdentity, role: "member" },
+          current,
+        ),
+      ],
+      "No change",
+    ],
+    [
+      alice,
+      [await sealRecord(team, { op: "remove", identity: bob.publicIdentity, epoch: 0 }, current)],
+      "A removal starts the next epoch",
+    ],
+  ];
+  const next = await generateX25519Identity();
+  cases.push([
+    alice,
+    [
+      await sealRecord(team, { op: "remove", identity: carol.publicIdentity, epoch: 1 }, next),
+      await encrypt(
+        encoder.encode(JSON.stringify({ concord: 1, group: team, epochs: { 1: next } })),
+        [alice.publicIdentity],
+      ),
+    ],
+    "Not a member",
+  ]);
+  const skipped = await generateX25519Identity();
+  cases.push([
+    alice,
+    [
+      await sealRecord(team, { op: "remove", identity: bob.publicIdentity, epoch: 2 }, skipped),
+      await encrypt(
+        encoder.encode(JSON.stringify({ concord: 1, group: team, epochs: { 1: skipped } })),
+        [alice.publicIdentity],
+      ),
+    ],
+    "A removal starts the next epoch",
+  ]);
+  const malformed: Record<string, Json>[] = [
+    { op: "set", identity: bob.publicIdentity, role: "owner" },
+    { concord: 2, op: "events", events: [put("x", "y")], version: 1 },
+    { op: "events", events: [put("x", "y")], version: 0 },
+  ];
+  for (const record of malformed) {
+    cases.push([alice, [await sealRecord(team, record, current)], "Malformed record"]);
+  }
+
+  for (const [signer, payloads, message] of cases) {
+    const opened = await openDocument(await forge(bytes, signer, payloads), {
+      model: notes,
+      identity: alice,
+    });
+    expect(opened.rejected).toEqual([expect.objectContaining({ reason: "authority", message })]);
+    expect(opened.state(team)).toEqual({ notes: {} });
+    expect(opened.groups.find((g) => g.id === team)?.members).toHaveLength(2);
+  }
+});
+
 test("a commit whose events fail reduce is rejected whole, and later commits still apply", async () => {
   const { alice } = await people();
   const doc = await createDocument({ model: notes, identity: alice });

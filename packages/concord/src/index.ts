@@ -156,12 +156,7 @@ class ConcordDocument<S extends Json> {
     this.#noDraft();
     const group = this.#administered(options.group);
     const target = validatePublicIdentity(identity);
-    if (options.role !== "member" && options.role !== "admin") throw new Error("Unknown role");
     const existing = group.members.get(target.id);
-    if (existing?.role === options.role) throw new Error("The member already has that role");
-    if (existing?.role === "admin" && lastAdmin(group, target.id)) {
-      throw new Error("A group keeps at least one admin");
-    }
     const entries = [
       await sealGroup(
         group.id,

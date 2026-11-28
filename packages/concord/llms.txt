@@ -34,8 +34,8 @@ const bytes = doc.export(); // store or sync these bytes; Concord does neither
 - `reduce` must be synchronous and pure, never mutate `state` (it is frozen), and throw to reject.
 - `reduce` only sees its own group's state. Rules that must bind a group can only use that
   group's events. Combine group states for display in the app.
-- A draft holds events for one group. `createGroup`, `setMember`, `removeMember` and
-  `rebase` throw while a draft has events.
+- A draft holds events for one group. `createGroup`, `setMember` and `removeMember` throw
+  while a draft has events.
 - `state(group)` throws for a group you cannot read; that is different from an empty group.
 - Check `doc.rejected`: signed commits that broke a group's rules have no effect.
 - Roles: `"member"` and `"admin"`. Only admins change membership; the last admin stays.
@@ -43,7 +43,9 @@ const bytes = doc.export(); // store or sync these bytes; Concord does neither
   future only.
 - Bump `version` when `reduce` rules change, and keep handling old events; older apps refuse
   newer groups.
-- After two copies diverge, call `rebase(otherBytes, { published: lastPublishedHead })` and
-  show the returned commits to the user.
+- Concord never merges diverged copies. To carry work across, open the other copy and stage
+  and commit your events again.
+- Admins are trusted to distribute keys honestly; Concord can't detect an admin leaving a
+  member out of a key rotation.
 - Membership is public: anyone with the file sees every group, its members and roles, and
   which group each events entry belongs to. Only event types and data are encrypted.

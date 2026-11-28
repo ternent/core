@@ -23,7 +23,6 @@ export type Rejection = {
   reason: "authority" | "application";
   message: string;
 };
-export type Returned = { commit: string; group: GroupId; events: Event[]; message: string };
 export type ReduceContext = { author: PublicIdentity; version: number };
 
 export type Model<S extends Json> = {
@@ -31,7 +30,6 @@ export type Model<S extends Json> = {
   version: number;
   initial(): S;
   reduce(state: S, event: Event, context: ReduceContext): S;
-  squash?(events: readonly Event[]): Event[];
 };
 
 export function defineModel<S extends Json>(model: Model<S>): Model<S> {
@@ -59,8 +57,6 @@ type Replay = {
   recipients: Set<string>;
   rejected: Rejection[];
   unreadable: number;
-  // This identity's application commits, kept for rebase.
-  authored: Map<string, { group: GroupId; events: Event[] }>;
 };
 type Record =
   | { op: "create"; group: GroupId; model: string; recipient: string }
@@ -149,7 +145,16 @@ class ConcordDocument<S extends Json> {
   }
 
   async commit(): Promise<void> {
-    await this.#commitDraft(true);
+    const draft = this.#draft;
+    if (!draft) throw new Error("Nothing is staged");
+    const group = this.#readable(draft.group);
+    const epoch = group.recipients.length - 1;
+    const plaintext = JSON.stringify({ events: draft.events, version: this.#model.version });
+    const ciphertext = await encrypt(encoder.encode(plaintext), [group.recipients[epoch]]);
+    await this.#append([
+      { op: "events", group: group.id, epoch, ciphertext: base64urlnopad.encode(ciphertext) },
+    ]);
+    this.#draft = null;
   }
 
   async createGroup(): Promise<GroupId> {
@@ -200,67 +205,6 @@ class ConcordDocument<S extends Json> {
     ]);
   }
 
-  async rebase(remote: Uint8Array, options: { published: string }): Promise<Returned[]> {
-    this.#noDraft();
-    const local = this.#history.commits;
-    const start = local.findIndex((commit) => commit.id === options.published);
-    if (start < 0) throw new Error("The published head is not in this history");
-    const other = await open(remote, this.#model, this.#identity);
-    const remoteIds = new Set<string>(other.#history.commits.map((commit) => commit.id));
-    if (!remoteIds.has(options.published)) {
-      throw new Error("The published head is not in the remote history");
-    }
-    const pending = local.slice(start + 1).filter((commit) => !remoteIds.has(commit.id));
-    for (const commit of pending) {
-      if (commit.proof.signer.id !== this.#identity.publicIdentity.id) {
-        throw new Error(`Commit ${commit.id} is another identity's unpublished work`);
-      }
-      if (!this.#replay.authored.has(commit.id)) {
-        throw new Error(`Commit ${commit.id} changes membership; publish or redo it first`);
-      }
-    }
-    const returned: Returned[] = [];
-    for (const commit of pending) {
-      const { group, events } = this.#replay.authored.get(commit.id)!;
-      try {
-        for (const event of events) other.stage(event, { group });
-        await other.#commitDraft(false);
-      } catch (error) {
-        other.discard();
-        returned.push({ commit: commit.id, group, events, message: messageOf(error) });
-      }
-    }
-    this.#history = other.#history;
-    this.#replay = other.#replay;
-    return returned;
-  }
-
-  async #commitDraft(squash: boolean): Promise<void> {
-    const draft = this.#draft;
-    if (!draft) throw new Error("Nothing is staged");
-    const group = this.#readable(draft.group);
-    let events = draft.events;
-    if (squash && this.#model.squash) {
-      events = this.#model.squash(draft.events.map((event) => structuredClone(event)));
-      events = events.map(captureEvent);
-      const context = { author: this.#identity.publicIdentity, version: this.#model.version };
-      const squashed = events.reduce(
-        (state, event) => deepFreeze(this.#model.reduce(state, event, context)),
-        group.state as S,
-      );
-      if (!sameJson(squashed, draft.state)) {
-        throw new Error("squash changed the result of the staged events");
-      }
-    }
-    const epoch = group.recipients.length - 1;
-    const plaintext = JSON.stringify({ events, version: this.#model.version });
-    const ciphertext = await encrypt(encoder.encode(plaintext), [group.recipients[epoch]]);
-    await this.#append([
-      { op: "events", group: group.id, epoch, ciphertext: base64urlnopad.encode(ciphertext) },
-    ]);
-    this.#draft = null;
-  }
-
   // Signs `records` as one commit, then adopts it only if this identity's own replay
   // accepts it, so a failure leaves history and state unchanged.
   async #append(records: Record[]): Promise<void> {
@@ -270,7 +214,7 @@ class ConcordDocument<S extends Json> {
     const replay = cloneReplay(this.#replay);
     const commit = history.commits[history.commits.length - 1];
     await discover(commit, this.#identity, replay);
-    await apply(commit, history.commits.length - 1, this.#model, this.#identity, replay);
+    await apply(commit, history.commits.length - 1, this.#model, replay);
     const rejection = replay.rejected.find((entry) => entry.commit === commit.id);
     if (rejection) throw new Error(`The commit was not accepted: ${rejection.message}`);
     this.#history = history;
@@ -354,11 +298,10 @@ async function replayHistory<S extends Json>(
     recipients: new Set(),
     rejected: [],
     unreadable: 0,
-    authored: new Map(),
   };
   for (const commit of history.commits) await discover(commit, identity, replay);
   for (const [index, commit] of history.commits.entries()) {
-    await apply(commit, index, model, identity, replay);
+    await apply(commit, index, model, replay);
   }
   return new ConcordDocument(model, identity, history, replay);
 }
@@ -386,7 +329,6 @@ async function apply<S extends Json>(
   commit: Commit,
   index: number,
   model: Model<S>,
-  identity: Identity,
   replay: Replay,
 ): Promise<void> {
   const payloads = commit.entries.map((entry) => entry.payload);
@@ -398,7 +340,7 @@ async function apply<S extends Json>(
     const records = payloads.map(readRecord);
     const main = records.filter((record) => record.op !== "wrap");
     if (main.length > 1) throw new Rejected("authority", "A commit holds one record");
-    if (main[0]) await applyRecord(main[0], commit, index === 0, model, identity, replay);
+    if (main[0]) await applyRecord(main[0], commit, index === 0, model, replay);
   } catch (error) {
     if (!(error instanceof Rejected)) throw error;
     replay.rejected.push({
@@ -415,7 +357,6 @@ async function applyRecord<S extends Json>(
   commit: Commit,
   genesis: boolean,
   model: Model<S>,
-  identity: Identity,
   replay: Replay,
 ): Promise<void> {
   const signer = commit.proof.signer;
@@ -455,9 +396,6 @@ async function applyRecord<S extends Json>(
     }
     if (group.unsupported) return;
     const { events, version } = readEvents(await tryDecrypt(record.ciphertext, secret));
-    if (signer.id === identity.publicIdentity.id) {
-      replay.authored.set(commit.id, { group: group.id, events });
-    }
     if (version > model.version) {
       group.unsupported = `Group ${group.id} needs model version ${version}`;
       return;
@@ -664,29 +602,7 @@ function cloneReplay(replay: Replay): Replay {
     recipients: new Set(replay.recipients),
     rejected: [...replay.rejected],
     unreadable: replay.unreadable,
-    authored: new Map(replay.authored),
   };
-}
-
-// A squash can build the same state with keys in another order, so comparing
-// JSON strings would reject a squash that changed nothing.
-function sameJson(a: unknown, b: unknown): boolean {
-  if (Array.isArray(a) || Array.isArray(b)) {
-    return (
-      Array.isArray(a) &&
-      Array.isArray(b) &&
-      a.length === b.length &&
-      a.every((v, i) => sameJson(v, b[i]))
-    );
-  }
-  if (isRecord(a) && isRecord(b)) {
-    const keys = Object.keys(a);
-    return (
-      keys.length === Object.keys(b).length &&
-      keys.every((key) => Object.hasOwn(b, key) && sameJson(a[key], b[key]))
-    );
-  }
-  return a === b;
 }
 
 function deepFreeze<T>(value: T): T {

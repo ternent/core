@@ -30,10 +30,6 @@ const notes = defineModel<Notes>({
     }
     throw new Error(`Unknown event ${event.type}`);
   },
-  squash(events) {
-    const last = new Map(events.map((event) => [(event.data as { id: string }).id, event]));
-    return [...last.values()];
-  },
 });
 
 const put = (id: string, title: string): Event => ({ type: "note.put", data: { id, title } });
@@ -508,7 +504,6 @@ test("events in an unsupported group count as unreadable only for readers withou
     ...notes,
     id: "tasks",
     reduce: (state, event) => ({ notes: { ...state.notes, [event.type]: "task" } }),
-    squash: undefined,
   });
   const theirs = await createDocument({ model: tasks, identity: bob });
   for (const type of ["task.add", "task.done"]) {
@@ -553,22 +548,6 @@ test("reduce receives frozen state, so a mutating reducer cannot change accepted
   expect(doc.draft).toBeNull();
 });
 
-test("squash shortens a draft, and a squash that changes the result fails the commit", async () => {
-  const { alice } = await people();
-  const doc = await createDocument({ model: notes, identity: alice });
-  for (const title of ["H", "He", "Hello"]) doc.stage(put("1", title));
-  await doc.commit();
-  expect(doc.state()).toEqual({ notes: { 1: "Hello" } });
-
-  const dropping = defineModel<Notes>({ ...notes, squash: (events) => events.slice(0, 1) });
-  const broken = await openDocument(doc.export(), { model: dropping, identity: alice });
-  broken.stage(put("2", "a"));
-  broken.stage(put("3", "b"));
-  await expect(broken.commit()).rejects.toThrow(/squash changed/);
-  expect(broken.draft?.events).toHaveLength(2);
-  expect(broken.state()).toEqual({ notes: { 1: "Hello" } });
-});
-
 test("a draft holds one group, and group operations wait for it", async () => {
   const { alice, bob } = await people();
   const doc = await createDocument({ model: notes, identity: alice });
@@ -582,71 +561,6 @@ test("a draft holds one group, and group operations wait for it", async () => {
   doc.discard();
   expect(doc.draft).toBeNull();
   await expect(doc.commit()).rejects.toThrow(/Nothing is staged/);
-});
-
-test("rebase reapplies only this identity's unpublished work and returns what no longer applies", async () => {
-  const { alice, bob } = await people();
-  const doc = await createDocument({ model: notes, identity: alice });
-  const group = doc.groups[0].id;
-  await doc.setMember(bob.publicIdentity, { group, role: "member" });
-  doc.stage(put("1", "shared"));
-  await doc.commit();
-  const published = doc.head;
-  const shared = doc.export();
-
-  const bobs = await openDocument(shared, { model: notes, identity: bob });
-  bobs.stage(put("2", "bob"));
-  await bobs.commit();
-  bobs.stage({ type: "note.remove", data: { id: "1" } });
-  await bobs.commit();
-
-  doc.stage({ type: "note.remove", data: { id: "1" } });
-  await doc.commit();
-  const remote = doc.export();
-
-  const returned = await bobs.rebase(remote, { published });
-  expect(bobs.state()).toEqual({ notes: { 2: "bob" } });
-  expect(returned).toEqual([
-    expect.objectContaining({
-      group,
-      message: "No note 1",
-      events: [{ type: "note.remove", data: { id: "1" } }],
-    }),
-  ]);
-  const alices = await openDocument(bobs.export(), { model: notes, identity: alice });
-  expect(alices.state()).toEqual({ notes: { 2: "bob" } });
-  expect((await openLedger(bobs.export())).compare(await openLedger(remote))).toBe("ahead");
-
-  // Rebasing again against the same remote reapplies nothing twice.
-  expect(await bobs.rebase(remote, { published })).toEqual([]);
-  expect(bobs.state()).toEqual({ notes: { 2: "bob" } });
-});
-
-test("rebase refuses other people's unpublished work, a draft and an unknown head", async () => {
-  const { alice, bob } = await people();
-  const doc = await createDocument({ model: notes, identity: alice });
-  const group = doc.groups[0].id;
-  await doc.setMember(bob.publicIdentity, { group, role: "member" });
-  const published = doc.head;
-  const remote = doc.export();
-  doc.stage(put("1", "alice"));
-  await doc.commit();
-
-  const bobs = await openDocument(doc.export(), { model: notes, identity: bob });
-  await expect(bobs.rebase(remote, { published })).rejects.toThrow(/another identity/);
-  bobs.stage(put("2", "bob"));
-  await expect(bobs.rebase(remote, { published })).rejects.toThrow(/draft/);
-  bobs.discard();
-  await expect(bobs.rebase(remote, { published: `commit:${"0".repeat(64)}` })).rejects.toThrow(
-    /not in this history/,
-  );
-  const membership = await openDocument(remote, { model: notes, identity: alice });
-  await membership.setMember(bob.publicIdentity, { group, role: "admin" });
-  const unrelated = await createDocument({ model: notes, identity: alice });
-  await expect(membership.rebase(unrelated.export(), { published })).rejects.toThrow(
-    /not in the remote/,
-  );
-  await expect(membership.rebase(remote, { published })).rejects.toThrow(/membership/);
 });
 
 test("tampered bytes do not open", async () => {

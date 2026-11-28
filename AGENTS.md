@@ -68,16 +68,15 @@ cryptography and verification in a consumer.
   memory, and applications own any draft recovery. Storage publication is separate.
 - Commit IDs and signatures bind the canonical commit body, its parent and its entries.
 - History that fails Ledger verification does not open.
-- A group's state uses only that group's events, so its members agree on it whatever else
-  they can read. The one rule that reads beyond a group: no two epochs, in any group, may
+- A group's state uses only that group's events, so its members who hold its keys agree on
+  it whatever else they can read. Admins are trusted to distribute keys honestly. The one rule that reads beyond a group: no two epochs, in any group, may
   share a recipient, which anyone can check from public records. Enforce only rules the
   affected readers can verify.
 - Authority is checked before the model's `reduce`. A signed commit that fails either is
   kept as evidence and changes nothing.
 - A key gains authority only through an accepted membership record.
 - Adding a member reveals the group's whole history; removal protects only future events.
-- Copies have one head and are compared, never silently merged. Rebase reapplies only
-  this identity's unpublished commits and returns what no longer applies.
+- Copies have one head and are compared, never silently merged.
 - Integrity does not establish freshness. Detect rollback or withholding only against a
   remembered head.
 - State what the raw file can reveal, and claim no privacy beyond it.

@@ -42,8 +42,8 @@ Use the owning library's verification and cryptography rather than implementing 
 the application. Documents never load code: the application supplies its model.
 
 Copies have one head. Compare equal, ahead, behind, diverged or unrelated; never silently
-choose or combine diverged history. Concord's `rebase` reapplies your own unpublished
-commits onto another copy and returns what no longer applies.
+choose or combine diverged history. To carry work across, open the other copy and stage your
+events again.
 
 ## Further reading
 

@@ -22,9 +22,6 @@ record; only the events and key wraps inside it are age ciphertext.
 **Diverged**: two copies that share a commit but each moved on from it. Ledger reports
 copies as equal, ahead, behind, diverged or unrelated, and never merges them.
 
-**Rebase**: reapplying your own unpublished commits on top of another copy.
-_Avoid_: merge, sync
-
 ## Concord documents
 
 **Document**: a history read through a model by one identity.

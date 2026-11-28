@@ -68,8 +68,10 @@ cryptography and verification in a consumer.
   memory, and applications own any draft recovery. Storage publication is separate.
 - Commit IDs and signatures bind the canonical commit body, its parent and its entries.
 - History that fails Ledger verification does not open.
-- A group's validity depends only on that group's history, so its members agree on its
-  state whatever else they can read. Enforce only rules the affected readers can verify.
+- A group's state uses only that group's events, so its members agree on it whatever else
+  they can read. The one rule that reads beyond a group: no two epochs, in any group, may
+  share a recipient, which anyone can check from public records. Enforce only rules the
+  affected readers can verify.
 - Authority is checked before the model's `reduce`. A signed commit that fails either is
   kept as evidence and changes nothing.
 - A key gains authority only through an accepted membership record.

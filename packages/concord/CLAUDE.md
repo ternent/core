@@ -14,8 +14,9 @@ groups and a model's reducer. Keep it that small.
 
 ## Rules that keep it sound
 
-- Enforce only what the readers who rely on a rule can verify. A group's validity uses only
-  that group's history; no rule may depend on another group's state.
+- Enforce only what the readers who rely on a rule can verify. A group's state uses only
+  that group's events. The one cross-group rule is that no two epochs may share a
+  recipient, and it reads only public records.
 - Membership records are public so anyone can check authority. Only event data is
   encrypted. A wrapped key is used only if it derives the recipient a membership record
   published for its epoch; a key that merely decrypts something proves nothing.

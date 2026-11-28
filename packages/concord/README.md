@@ -55,7 +55,7 @@ throws for a group with a different model or a newer version than yours.
 | `state(group?)`                        | A readable group's state; the default group when omitted               |
 | `groups`                               | Every group with its members and roles; membership is public           |
 | `rejected`                             | Commits with no effect, with `reason` `"authority"` or `"application"` |
-| `unreadable`                           | How many events entries are in groups you can't read                   |
+| `unreadable`                           | How many events entries are in an epoch you hold no key for            |
 | `head`, `export()`                     | The head commit ID and the document bytes                              |
 | `createGroup()`                        | A new group with you as its admin                                      |
 | `setMember(identity, { group, role })` | Adds a member or changes a role; admins only                           |

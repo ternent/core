@@ -51,5 +51,6 @@ _Avoid_: capability, permission
 **Rejected**: a signed commit that broke its group's rules. It stays as evidence and
 changes nothing.
 
-**Unreadable**: an events entry in a group you have no key for. You can see its group,
-epoch, author and size, but not its events.
+**Unreadable**: an events entry in an epoch you hold no key for, such as a group you're not
+in or one you were removed from. You can see its group, epoch, author and size, but not its
+events.

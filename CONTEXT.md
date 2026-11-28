@@ -16,8 +16,8 @@ _Avoid_: database, log file
 **Commit**: a signed step in a history, naming its parent and holding ordered entries.
 The first commit is **genesis**; its ID is the **document ID**. The last is the **head**.
 
-**Entry**: one stored item in a commit. In a Concord document every entry is one age
-ciphertext.
+**Entry**: one stored item in a commit. In a Concord document every entry is a public
+record; only the events and key wraps inside it are age ciphertext.
 
 **Diverged**: two copies that share a commit but each moved on from it. Ledger reports
 copies as equal, ahead, behind, diverged or unrelated, and never merges them.
@@ -51,4 +51,5 @@ _Avoid_: capability, permission
 **Rejected**: a signed commit that broke its group's rules. It stays as evidence and
 changes nothing.
 
-**Unreadable**: an entry none of your keys open. You can tell it exists, nothing more.
+**Unreadable**: an events entry in a group you have no key for. You can see its group,
+epoch, author and size, but not its events.

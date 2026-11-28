@@ -79,7 +79,9 @@ other groups.
 
 Membership records are public: each group's creation, members, roles and key epochs are
 signed entries anyone can read. Keys reach members in wraps, and a wrapped key is used only
-if it matches the epoch's public recipient, so a forged or mislabelled key changes nothing.
+if it matches the epoch's public recipient, and no two epochs may share a recipient. A
+forged, malformed or relabelled key therefore never becomes a group's key. Any member can
+still hand a key to someone outside the group; Concord cannot stop that.
 
 ## What Concord guarantees
 

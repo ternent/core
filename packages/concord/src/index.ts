@@ -52,8 +52,11 @@ type GroupState = {
 type Replay = {
   groups: Map<GroupId, GroupState>;
   // Secrets wrapped to this identity. One is used only once a record names a recipient it
-  // derives, so a forged or mislabelled secret never takes effect.
+  // derives, so a forged secret never becomes a group's key.
   wrapped: Map<GroupId, Map<number, string[]>>;
+  // Every epoch recipient any group has used. Reuse is rejected, so a key wrapped for one
+  // group can't be relabelled to open a copycat group created with the same recipient.
+  recipients: Set<string>;
   rejected: Rejection[];
   unreadable: number;
   // This identity's application commits, kept for rebase.
@@ -348,6 +351,7 @@ async function replayHistory<S extends Json>(
   const replay: Replay = {
     groups: new Map(),
     wrapped: new Map(),
+    recipients: new Set(),
     rejected: [],
     unreadable: 0,
     authored: new Map(),
@@ -387,8 +391,8 @@ async function apply<S extends Json>(
 ): Promise<void> {
   const payloads = commit.entries.map((entry) => entry.payload);
   const groups = new Set(payloads.map((payload) => (isRecord(payload) ? payload.group : null)));
-  const [group] = groups;
-  if (!isGroupId(group)) return;
+  const group = [...groups].find(isGroupId);
+  if (!group) return;
   try {
     if (groups.size !== 1) throw new Rejected("authority", "A commit's entries share one group");
     const records = payloads.map(readRecord);
@@ -417,6 +421,9 @@ async function applyRecord<S extends Json>(
   const signer = commit.proof.signer;
   if (record.op === "create") {
     if (replay.groups.has(record.group)) throw new Rejected("authority", "The group exists");
+    if (replay.recipients.has(record.recipient)) {
+      throw new Rejected("authority", "The key is already in use");
+    }
     const group: GroupState = {
       id: record.group,
       isDefault: genesis,
@@ -485,20 +492,32 @@ async function applyRecord<S extends Json>(
   }
 
   if (!target) throw new Rejected("authority", "Not a member");
+  if (replay.recipients.has(record.recipient)) {
+    throw new Rejected("authority", "The key is already in use");
+  }
   group.members.delete(target.identity.id);
   await startEpoch(group, record.recipient, replay);
 }
 
 // Takes up a wrapped secret for the new epoch only if it derives the epoch's recorded
-// recipient, which is what makes a forged or mislabelled wrap harmless.
+// recipient. Anyone can send a wrap, so a secret that isn't a key is skipped, not thrown.
 async function startEpoch(group: GroupState, recipient: string, replay: Replay): Promise<void> {
   const epoch = group.recipients.length;
   group.recipients.push(recipient);
+  replay.recipients.add(recipient);
   for (const secret of replay.wrapped.get(group.id)?.get(epoch) ?? []) {
-    if ((await identityToRecipient(secret)) === recipient) {
+    if ((await recipientOf(secret)) === recipient) {
       group.secrets.set(epoch, secret);
       return;
     }
+  }
+}
+
+async function recipientOf(secret: string): Promise<string | undefined> {
+  try {
+    return await identityToRecipient(secret);
+  } catch {
+    return undefined;
   }
 }
 
@@ -642,6 +661,7 @@ function cloneReplay(replay: Replay): Replay {
       ]),
     ),
     wrapped: new Map([...replay.wrapped].map(([id, epochs]) => [id, new Map(epochs)])),
+    recipients: new Set(replay.recipients),
     rejected: [...replay.rejected],
     unreadable: replay.unreadable,
     authored: new Map(replay.authored),

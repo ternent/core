@@ -6,7 +6,13 @@ import { createIdentity, restoreIdentity, type Identity } from "@ternent/identit
 import { createWriter, openLedger, type JsonObject } from "@ternent/ledger";
 import { generateX25519Identity, identityToRecipient } from "age-encryption";
 import * as api from "../src/index.js";
-import { createDocument, defineModel, openDocument, type Event } from "../src/index.js";
+import {
+  createDocument,
+  defineModel,
+  openDocument,
+  type Event,
+  type GroupId,
+} from "../src/index.js";
 
 type Notes = { notes: { [id: string]: string } };
 
@@ -302,6 +308,16 @@ test("replay rejects every membership and events record its authority rules forb
     ],
     [
       alice,
+      [{ hello: 1 }, await eventsEntry(group, 1, note, [recipients[1]])],
+      "A commit's entries share one group",
+    ],
+    [
+      alice,
+      [{ op: "remove", group, identity: mallory.publicIdentity, recipient: recipients[0] }],
+      "The key is already in use",
+    ],
+    [
+      alice,
       [{ op: "set", group, identity: bob.publicIdentity, role: "owner" }],
       "Malformed record",
     ],
@@ -386,6 +402,76 @@ test("forged, mislabelled and multi-recipient keys give every member the same re
     }),
   ]);
   expect(() => bobs.state(main)).toThrow(/cannot read/);
+});
+
+test("a wrap holding something that isn't a key neither breaks opening nor blocks removal", async () => {
+  const { alice, bob, mallory, group, bytes } = await team();
+  const own: GroupId = `group:${base64urlnopad.encode(new Uint8Array(16).fill(3))}`;
+  const ownRecipient = await identityToRecipient(await generateX25519Identity());
+  const withGarbage = await forge(bytes, mallory, [
+    { op: "create", group: own, model: "notes", recipient: ownRecipient },
+    await wrapEntry(own, { 0: "garbage" }, bob),
+  ]);
+  const nextEpoch = await forge(withGarbage, mallory, [
+    await wrapEntry(group, { 2: "garbage" }, bob),
+    await wrapEntry(group, { 2: `AGE-SECRET-KEY-1${"Q".repeat(58)}` }, alice),
+  ]);
+  const alices = await openDocument(nextEpoch, { model: notes, identity: alice });
+  await alices.removeMember(bob.publicIdentity, { group });
+  alices.stage(put("1", "after removal"), { group });
+  await alices.commit();
+
+  const [bobs, mallorys] = await Promise.all(
+    [bob, mallory].map((identity) => openDocument(alices.export(), { model: notes, identity })),
+  );
+  expect(bobs.groups.find((g) => g.id === group)?.members).toHaveLength(2);
+  expect(() => bobs.state(own)).toThrow(/cannot read/);
+  expect(mallorys.state(group)).toEqual({ notes: { 1: "after removal" } });
+});
+
+test("a group created with another group's key is rejected, so a relabelled wrap opens nothing", async () => {
+  const { bob, mallory, group, bytes, recipients } = await team();
+  const bobsWrap = (await openLedger(bytes)).commits
+    .flatMap((commit) => commit.entries.map((entry) => entry.payload as JsonObject))
+    .find(
+      (payload) =>
+        payload.op === "wrap" && payload.group === group && payload.to === bob.publicIdentity.id,
+    )!;
+  const copycat = `group:${base64urlnopad.encode(new Uint8Array(16).fill(4))}`;
+  const forged = await forge(bytes, mallory, [
+    { op: "create", group: copycat, model: "notes", recipient: recipients[0] },
+    { ...bobsWrap, group: copycat },
+  ]);
+  const bobs = await openDocument(forged, { model: notes, identity: bob });
+  expect(bobs.groups.map((g) => g.id)).not.toContain(copycat);
+  expect(bobs.rejected).toEqual([
+    expect.objectContaining({
+      group: copycat,
+      reason: "authority",
+      message: "The key is already in use",
+    }),
+  ]);
+});
+
+test("a wrap is read only by the member it is addressed to", async () => {
+  const { carol, mallory, group, bytes } = await team();
+  const keys = await keysOf(bytes, mallory, group);
+  const plaintext = encoder.encode(JSON.stringify({ epochs: { 1: keys["1"] } }));
+  const ciphertext = await encrypt(plaintext, [mallory.publicIdentity, carol.publicIdentity]);
+  const routed = await forge(bytes, mallory, [
+    {
+      op: "wrap",
+      group,
+      to: mallory.publicIdentity.id,
+      ciphertext: base64urlnopad.encode(ciphertext),
+    },
+  ]);
+  const writes = await openDocument(routed, { model: notes, identity: mallory });
+  writes.stage(put("1", "after carol left"), { group });
+  await writes.commit();
+  const carols = await openDocument(writes.export(), { model: notes, identity: carol });
+  expect(carols.state(group)).toEqual({ notes: {} });
+  expect(carols.unreadable).toBe(1);
 });
 
 test("anyone can create a group and add others, which grants nothing elsewhere", async () => {

@@ -502,6 +502,42 @@ test("each group pins its model, and a newer version refuses only that group", a
   expect(() => tasks.state()).toThrow(/uses model notes/);
 });
 
+test("events in an unsupported group count as unreadable only for readers without the key", async () => {
+  const { alice, bob } = await people();
+  const tasks = defineModel<Notes>({
+    ...notes,
+    id: "tasks",
+    reduce: (state, event) => ({ notes: { ...state.notes, [event.type]: "task" } }),
+    squash: undefined,
+  });
+  const theirs = await createDocument({ model: tasks, identity: bob });
+  for (const type of ["task.add", "task.done"]) {
+    theirs.stage({ type, data: null });
+    await theirs.commit();
+  }
+  const outsider = await openDocument(theirs.export(), { model: notes, identity: alice });
+  expect(outsider.unreadable).toBe(2);
+  const creator = await openDocument(theirs.export(), { model: notes, identity: bob });
+  expect(() => creator.state()).toThrow(/uses model tasks/);
+  expect(creator.unreadable).toBe(0);
+  expect(creator.rejected).toEqual([]);
+
+  const doc = await createDocument({ model: notes, identity: alice });
+  const team = await doc.createGroup();
+  const newer = await openDocument(doc.export(), {
+    model: defineModel<Notes>({ ...notes, version: 2 }),
+    identity: alice,
+  });
+  newer.stage(put("1", "v2"), { group: team });
+  await newer.commit();
+  newer.stage(put("2", "v2 again"), { group: team });
+  await newer.commit();
+  const holder = await openDocument(newer.export(), { model: notes, identity: alice });
+  expect(() => holder.state(team)).toThrow(/needs model version 2/);
+  expect(holder.unreadable).toBe(0);
+  expect(holder.rejected).toEqual([]);
+});
+
 test("reduce receives frozen state, so a mutating reducer cannot change accepted state", async () => {
   const { alice } = await people();
   const mutating = defineModel<Notes>({

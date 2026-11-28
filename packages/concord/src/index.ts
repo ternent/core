@@ -448,12 +448,12 @@ async function applyRecord<S extends Json>(
     if (record.epoch !== group.recipients.length - 1) {
       throw new Rejected("authority", "Not encrypted to the group's current epoch");
     }
-    if (group.unsupported) return;
     const secret = group.secrets.get(record.epoch);
     if (!secret) {
       replay.unreadable += 1;
       return;
     }
+    if (group.unsupported) return;
     const { events, version } = readEvents(await tryDecrypt(record.ciphertext, secret));
     if (signer.id === identity.publicIdentity.id) {
       replay.authored.set(commit.id, { group: group.id, events });

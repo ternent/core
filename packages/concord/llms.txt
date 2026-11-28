@@ -45,5 +45,5 @@ const bytes = doc.export(); // store or sync these bytes; Concord does neither
   newer groups.
 - After two copies diverge, call `rebase(otherBytes, { published: lastPublishedHead })` and
   show the returned commits to the user.
-- Without keys, the file still shows signer keys, times, history shape and sizes. Don't
-  promise users more privacy than that.
+- Membership is public: anyone with the file sees every group, its members and roles, and
+  which group each events entry belongs to. Only event types and data are encrypted.

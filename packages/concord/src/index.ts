@@ -1,7 +1,14 @@
 import { base64urlnopad } from "@scure/base";
 import { decrypt, encrypt } from "@ternent/armour";
 import { validatePublicIdentity, type Identity, type PublicIdentity } from "@ternent/identity";
-import { createLedger, createWriter, openLedger, type Commit, type History } from "@ternent/ledger";
+import {
+  createLedger,
+  createWriter,
+  openLedger,
+  type Commit,
+  type History,
+  type JsonObject,
+} from "@ternent/ledger";
 import { generateX25519Identity, identityToRecipient } from "age-encryption";
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
@@ -31,34 +38,33 @@ export function defineModel<S extends Json>(model: Model<S>): Model<S> {
   return model;
 }
 
-type Epoch = { secret: string; recipient: string };
 type GroupState = {
   id: GroupId;
   isDefault: boolean;
   members: Map<string, Member>;
-  epochs: Map<number, Epoch>;
-  current: number;
+  // The public recipient of each epoch, in order; the last is current.
+  recipients: string[];
+  // This identity's secrets for the epochs it holds.
+  secrets: Map<number, string>;
   state: Json;
   unsupported?: string;
 };
 type Replay = {
   groups: Map<GroupId, GroupState>;
-  // Every key wrapped to this identity. A wrap carries no labels; a key belongs to a group
-  // and epoch only once an accepted creation or removal record establishes it.
-  secrets: string[];
-  established: Map<string, { group: GroupId; epoch: number }>;
-  // Entries that are key wraps to this identity; they are not group records.
-  wraps: Set<string>;
+  // Secrets wrapped to this identity. One is used only once a record names a recipient it
+  // derives, so a forged or mislabelled secret never takes effect.
+  wrapped: Map<GroupId, Map<number, string[]>>;
   rejected: Rejection[];
   unreadable: number;
   // This identity's application commits, kept for rebase.
   authored: Map<string, { group: GroupId; events: Event[] }>;
 };
-type Body =
-  | { op: "create"; model: string; members: Member[] }
-  | { op: "set"; identity: PublicIdentity; role: Role }
-  | { op: "remove"; identity: PublicIdentity }
-  | { op: "events"; events: Event[]; version: number };
+type Record =
+  | { op: "create"; group: GroupId; model: string; recipient: string }
+  | { op: "set"; group: GroupId; identity: PublicIdentity; role: Role }
+  | { op: "remove"; group: GroupId; identity: PublicIdentity; recipient: string }
+  | { op: "wrap"; group: GroupId; to: string; ciphertext: string }
+  | { op: "events"; group: GroupId; epoch: number; ciphertext: string };
 
 const KIND = "concord";
 const encoder = new TextEncoder();
@@ -145,8 +151,8 @@ class ConcordDocument<S extends Json> {
 
   async createGroup(): Promise<GroupId> {
     this.#noDraft();
-    const id: GroupId = `group:${base64urlnopad.encode(crypto.getRandomValues(new Uint8Array(16)))}`;
-    await this.#append(await createEntries(id, this.#model.id, this.#identity.publicIdentity));
+    const id = newGroupId();
+    await this.#append(await createRecords(id, this.#model.id, this.#identity.publicIdentity));
     return id;
   }
 
@@ -157,24 +163,14 @@ class ConcordDocument<S extends Json> {
     this.#noDraft();
     const group = this.#administered(options.group);
     const target = validatePublicIdentity(identity);
-    const existing = group.members.get(target.id);
-    const entries = [
-      await sealGroup(
-        group.id,
-        { op: "set", identity: target, role: options.role },
-        currentEpoch(group),
-      ),
+    const records: Record[] = [
+      { op: "set", group: group.id, identity: target, role: options.role },
     ];
-    if (!existing) {
+    if (!group.members.has(target.id)) {
       // A new member receives every epoch, so they can read the whole history.
-      entries.push(
-        await sealWrap(
-          [...group.epochs.values()].map((epoch) => epoch.secret),
-          [target],
-        ),
-      );
+      records.push(await wrap(group.id, Object.fromEntries(group.secrets), target));
     }
-    await this.#append(entries);
+    await this.#append(records);
   }
 
   async removeMember(identity: PublicIdentity, options: { group: GroupId }): Promise<void> {
@@ -183,17 +179,21 @@ class ConcordDocument<S extends Json> {
     const target = validatePublicIdentity(identity);
     const existing = group.members.get(target.id);
     if (!existing) throw new Error("Not a member of this group");
-    if (existing.role === "admin" && lastAdmin(group, target.id)) {
-      throw new Error("A group keeps at least one admin");
-    }
     const secret = await generateX25519Identity();
-    const next = { secret, recipient: await identityToRecipient(secret) };
-    const remaining = [...group.members.values()]
-      .filter((member) => member.identity.id !== target.id)
-      .map((member) => member.identity);
+    const epoch = group.recipients.length;
+    const remaining = [...group.members.values()].filter(
+      (member) => member.identity.id !== target.id,
+    );
     await this.#append([
-      await sealGroup(group.id, { op: "remove", identity: existing.identity }, next),
-      await sealWrap([secret], remaining),
+      {
+        op: "remove",
+        group: group.id,
+        identity: existing.identity,
+        recipient: await identityToRecipient(secret),
+      },
+      ...(await Promise.all(
+        remaining.map((member) => wrap(group.id, { [epoch]: secret }, member.identity)),
+      )),
     ]);
   }
 
@@ -249,18 +249,20 @@ class ConcordDocument<S extends Json> {
         throw new Error("squash changed the result of the staged events");
       }
     }
-    const body: Body = { op: "events", events, version: this.#model.version };
-    await this.#append([await sealGroup(group.id, body, currentEpoch(group))]);
+    const epoch = group.recipients.length - 1;
+    const plaintext = JSON.stringify({ events, version: this.#model.version });
+    const ciphertext = await encrypt(encoder.encode(plaintext), [group.recipients[epoch]]);
+    await this.#append([
+      { op: "events", group: group.id, epoch, ciphertext: base64urlnopad.encode(ciphertext) },
+    ]);
     this.#draft = null;
   }
 
-  // Signs `ciphertexts` as one commit, then adopts it only if this identity's own replay
+  // Signs `records` as one commit, then adopts it only if this identity's own replay
   // accepts it, so a failure leaves history and state unchanged.
-  async #append(ciphertexts: Uint8Array[]): Promise<void> {
+  async #append(records: Record[]): Promise<void> {
     const writer = createWriter(this.#history, this.#identity);
-    writer.append(
-      ciphertexts.map((bytes) => ({ kind: KIND, payload: base64urlnopad.encode(bytes) })),
-    );
+    writer.append(records.map((record) => ({ kind: KIND, payload: record as JsonObject })));
     const history = await writer.commit();
     const replay = cloneReplay(this.#replay);
     const commit = history.commits[history.commits.length - 1];
@@ -274,13 +276,15 @@ class ConcordDocument<S extends Json> {
 
   #defaultGroup(): GroupId {
     const group = [...this.#replay.groups.values()].find((entry) => entry.isDefault);
-    if (!group) throw new Error("This identity cannot read the default group");
+    if (!group) throw new Error("This document has no default group");
     return group.id;
   }
 
   #readable(id: GroupId): GroupState {
     const group = this.#replay.groups.get(id);
-    if (!group) throw new Error(`This identity cannot read group ${id}`);
+    if (!group || group.secrets.size === 0) {
+      throw new Error(`This identity cannot read group ${id}`);
+    }
     if (group.unsupported) throw new Error(group.unsupported);
     return group;
   }
@@ -301,11 +305,10 @@ class ConcordDocument<S extends Json> {
     model: Model<S>,
     identity: Identity,
   ): Promise<ConcordDocument<S>> {
-    const id: GroupId = `group:${base64urlnopad.encode(crypto.getRandomValues(new Uint8Array(16)))}`;
-    const entries = await createEntries(id, model.id, identity.publicIdentity);
+    const records = await createRecords(newGroupId(), model.id, identity.publicIdentity);
     const history = await createLedger({
       signer: identity,
-      entries: entries.map((bytes) => ({ kind: KIND, payload: base64urlnopad.encode(bytes) })),
+      entries: records.map((record) => ({ kind: KIND, payload: record as JsonObject })),
     });
     return replayHistory(history, model, identity);
   }
@@ -335,9 +338,8 @@ async function open<S extends Json>(
   return replayHistory(await openLedger(bytes), model, identity);
 }
 
-// Opening is three passes: Ledger verifies the history, every wrap is decrypted to collect
-// keys, then commits replay in order. A key gains authority only when an accepted record
-// establishes it, never because it decrypts something.
+// Wraps are read before replay because a member added later is sent keys for epochs that
+// began earlier; replay then uses each key from the point its epoch began.
 async function replayHistory<S extends Json>(
   history: History,
   model: Model<S>,
@@ -345,9 +347,7 @@ async function replayHistory<S extends Json>(
 ): Promise<ConcordDocument<S>> {
   const replay: Replay = {
     groups: new Map(),
-    secrets: [],
-    established: new Map(),
-    wraps: new Set(),
+    wrapped: new Map(),
     rejected: [],
     unreadable: 0,
     authored: new Map(),
@@ -361,14 +361,20 @@ async function replayHistory<S extends Json>(
 
 async function discover(commit: Commit, identity: Identity, replay: Replay): Promise<void> {
   for (const entry of commit.entries) {
-    const opened = await tryDecrypt(entry.payload, identity);
-    if (opened === undefined) continue;
-    const secrets = readWrap(opened);
-    if (!secrets) continue;
-    replay.wraps.add(entry.id);
-    for (const secret of secrets) {
-      if (!replay.secrets.includes(secret)) replay.secrets.push(secret);
+    const payload = entry.payload;
+    if (!isRecord(payload) || payload.op !== "wrap" || !isGroupId(payload.group)) continue;
+    if (payload.to !== identity.publicIdentity.id || typeof payload.ciphertext !== "string") {
+      continue;
     }
+    const opened = await tryDecrypt(payload.ciphertext, identity);
+    if (!isRecord(opened) || !isRecord(opened.epochs)) continue;
+    const known = replay.wrapped.get(payload.group) ?? new Map<number, string[]>();
+    for (const [key, secret] of Object.entries(opened.epochs)) {
+      const epoch = Number(key);
+      if (!Number.isSafeInteger(epoch) || epoch < 0 || typeof secret !== "string") continue;
+      known.set(epoch, [...(known.get(epoch) ?? []), secret]);
+    }
+    replay.wrapped.set(payload.group, known);
   }
 }
 
@@ -379,95 +385,81 @@ async function apply<S extends Json>(
   identity: Identity,
   replay: Replay,
 ): Promise<void> {
-  const opened: { group: GroupId; secret: string; body: unknown }[] = [];
-  for (const entry of commit.entries) {
-    if (replay.wraps.has(entry.id)) continue;
-    const found = await openEntry(entry.payload, replay.secrets);
-    if (found && isRecord(found.body) && isGroupId(found.body.group)) {
-      opened.push({ group: found.body.group, secret: found.secret, body: found.body });
-    } else {
-      replay.unreadable += 1;
-    }
-  }
-  const byGroup = new Map<GroupId, typeof opened>();
-  for (const entry of opened)
-    byGroup.set(entry.group, [...(byGroup.get(entry.group) ?? []), entry]);
-  const signer = commit.proof.signer;
-  for (const [groupId, entries] of byGroup) {
-    try {
-      if (entries.length !== 1)
-        throw new Rejected("authority", "A commit holds one record per group");
-      const [{ secret, body: raw }] = entries;
-      const body = readBody(raw);
-      if (body.op === "events" && signer.id === identity.publicIdentity.id) {
-        replay.authored.set(commit.id, { group: groupId, events: body.events });
-      }
-      await applyRecord(groupId, secret, body, signer, index === 0, model, replay);
-    } catch (error) {
-      if (!(error instanceof Rejected)) throw error;
-      replay.rejected.push({
-        commit: commit.id,
-        group: groupId,
-        reason: error.reason,
-        message: error.message,
-      });
-    }
+  const payloads = commit.entries.map((entry) => entry.payload);
+  const groups = new Set(payloads.map((payload) => (isRecord(payload) ? payload.group : null)));
+  const [group] = groups;
+  if (!isGroupId(group)) return;
+  try {
+    if (groups.size !== 1) throw new Rejected("authority", "A commit's entries share one group");
+    const records = payloads.map(readRecord);
+    const main = records.filter((record) => record.op !== "wrap");
+    if (main.length > 1) throw new Rejected("authority", "A commit holds one record");
+    if (main[0]) await applyRecord(main[0], commit, index === 0, model, identity, replay);
+  } catch (error) {
+    if (!(error instanceof Rejected)) throw error;
+    replay.rejected.push({
+      commit: commit.id,
+      group,
+      reason: error.reason,
+      message: error.message,
+    });
   }
 }
 
 async function applyRecord<S extends Json>(
-  groupId: GroupId,
-  secret: string,
-  body: Body,
-  signer: PublicIdentity,
+  record: Record,
+  commit: Commit,
   genesis: boolean,
   model: Model<S>,
+  identity: Identity,
   replay: Replay,
 ): Promise<void> {
-  const key = replay.established.get(secret);
-  if (body.op === "create") {
-    if (replay.groups.has(groupId) || key) {
-      throw new Rejected("authority", "Invalid group creation");
-    }
-    if (
-      body.members.length !== 1 ||
-      body.members[0].role !== "admin" ||
-      body.members[0].identity.id !== signer.id
-    ) {
-      throw new Rejected("authority", "A group is created with its signer as the only admin");
-    }
-    replay.groups.set(groupId, {
-      id: groupId,
+  const signer = commit.proof.signer;
+  if (record.op === "create") {
+    if (replay.groups.has(record.group)) throw new Rejected("authority", "The group exists");
+    const group: GroupState = {
+      id: record.group,
       isDefault: genesis,
-      members: new Map([[signer.id, body.members[0]]]),
-      epochs: new Map([[0, { secret, recipient: await identityToRecipient(secret) }]]),
-      current: 0,
+      members: new Map([[signer.id, { identity: signer, role: "admin" }]]),
+      recipients: [],
+      secrets: new Map(),
       state: deepFreeze(model.initial()),
       unsupported:
-        body.model === model.id ? undefined : `Group ${groupId} uses model ${body.model}`,
-    });
-    replay.established.set(secret, { group: groupId, epoch: 0 });
+        record.model === model.id ? undefined : `Group ${record.group} uses model ${record.model}`,
+    };
+    replay.groups.set(record.group, group);
+    await startEpoch(group, record.recipient, replay);
     return;
   }
-  const group = replay.groups.get(groupId);
+
+  const group = replay.groups.get(record.group);
   if (!group) throw new Rejected("authority", "Unknown group");
-  if (group.unsupported) return;
   const author = group.members.get(signer.id);
 
-  if (body.op !== "remove" && (key?.group !== groupId || key.epoch !== group.current)) {
-    throw new Rejected("authority", "Not encrypted to the group's current key");
-  }
-
-  if (body.op === "events") {
+  if (record.op === "events") {
     if (!author) throw new Rejected("authority", "The author is not a member");
-    if (body.version > model.version) {
-      group.unsupported = `Group ${groupId} needs model version ${body.version}`;
+    if (record.epoch !== group.recipients.length - 1) {
+      throw new Rejected("authority", "Not encrypted to the group's current epoch");
+    }
+    if (group.unsupported) return;
+    const secret = group.secrets.get(record.epoch);
+    if (!secret) {
+      replay.unreadable += 1;
       return;
     }
-    const context = { author: signer, version: body.version };
+    const { events, version } = readEvents(await tryDecrypt(record.ciphertext, secret));
+    if (signer.id === identity.publicIdentity.id) {
+      replay.authored.set(commit.id, { group: group.id, events });
+    }
+    if (version > model.version) {
+      group.unsupported = `Group ${group.id} needs model version ${version}`;
+      return;
+    }
     let state = group.state as S;
     try {
-      for (const event of body.events) state = deepFreeze(model.reduce(state, event, context));
+      for (const event of events) {
+        state = deepFreeze(model.reduce(state, event, { author: signer, version }));
+      }
     } catch (error) {
       throw new Rejected("application", messageOf(error));
     }
@@ -475,113 +467,103 @@ async function applyRecord<S extends Json>(
     return;
   }
 
-  if (author?.role !== "admin")
+  if (record.op === "wrap") return;
+  if (author?.role !== "admin") {
     throw new Rejected("authority", "Only an admin can change membership");
-  const target = group.members.get(body.identity.id);
-
-  if (body.op === "set") {
-    if (target?.role === body.role) throw new Rejected("authority", "No change");
-    if (target?.role === "admin" && lastAdmin(group, target.identity.id)) {
+  }
+  const target = group.members.get(record.identity.id);
+  if (target?.role === "admin" && (record.op === "remove" || record.role !== "admin")) {
+    if (lastAdmin(group, target.identity.id)) {
       throw new Rejected("authority", "A group keeps at least one admin");
     }
-    group.members.set(body.identity.id, { identity: body.identity, role: body.role });
+  }
+
+  if (record.op === "set") {
+    if (target?.role === record.role) throw new Rejected("authority", "No change");
+    group.members.set(record.identity.id, { identity: record.identity, role: record.role });
     return;
   }
 
-  if (key) throw new Rejected("authority", "A removal is encrypted to a new key");
   if (!target) throw new Rejected("authority", "Not a member");
-  if (target.role === "admin" && lastAdmin(group, target.identity.id)) {
-    throw new Rejected("authority", "A group keeps at least one admin");
-  }
-  const epoch = group.current + 1;
   group.members.delete(target.identity.id);
-  group.epochs.set(epoch, { secret, recipient: await identityToRecipient(secret) });
-  group.current = epoch;
-  replay.established.set(secret, { group: groupId, epoch });
+  await startEpoch(group, record.recipient, replay);
 }
 
-// Each age file opens with exactly one key, so the key found here is the only answer to
-// which key encrypted the entry.
-async function openEntry(
-  payload: unknown,
-  secrets: readonly string[],
-): Promise<{ secret: string; body: unknown } | undefined> {
-  for (const secret of secrets) {
-    const opened = await tryDecrypt(payload, secret);
-    if (opened !== undefined) return { secret, body: opened };
+// Takes up a wrapped secret for the new epoch only if it derives the epoch's recorded
+// recipient, which is what makes a forged or mislabelled wrap harmless.
+async function startEpoch(group: GroupState, recipient: string, replay: Replay): Promise<void> {
+  const epoch = group.recipients.length;
+  group.recipients.push(recipient);
+  for (const secret of replay.wrapped.get(group.id)?.get(epoch) ?? []) {
+    if ((await identityToRecipient(secret)) === recipient) {
+      group.secrets.set(epoch, secret);
+      return;
+    }
   }
-  return undefined;
 }
 
-async function tryDecrypt(payload: unknown, key: Identity | string): Promise<unknown> {
-  if (typeof payload !== "string") return undefined;
+async function createRecords(
+  group: GroupId,
+  model: string,
+  creator: PublicIdentity,
+): Promise<Record[]> {
+  const secret = await generateX25519Identity();
+  return [
+    { op: "create", group, model, recipient: await identityToRecipient(secret) },
+    await wrap(group, { 0: secret }, creator),
+  ];
+}
+
+async function wrap(
+  group: GroupId,
+  epochs: { [epoch: number]: string },
+  to: PublicIdentity,
+): Promise<Record> {
+  const ciphertext = await encrypt(encoder.encode(JSON.stringify({ epochs })), [to]);
+  return { op: "wrap", group, to: to.id, ciphertext: base64urlnopad.encode(ciphertext) };
+}
+
+async function tryDecrypt(ciphertext: string, key: Identity | string): Promise<unknown> {
   try {
-    return JSON.parse(decoder.decode(await decrypt(base64urlnopad.decode(payload), key)));
+    return JSON.parse(decoder.decode(await decrypt(base64urlnopad.decode(ciphertext), key)));
   } catch {
     return undefined;
   }
 }
 
-async function createEntries(
-  id: GroupId,
-  model: string,
-  creator: PublicIdentity,
-): Promise<Uint8Array[]> {
-  const secret = await generateX25519Identity();
-  const epoch = { secret, recipient: await identityToRecipient(secret) };
-  return [
-    await sealGroup(
-      id,
-      { op: "create", model, members: [{ identity: creator, role: "admin" }] },
-      epoch,
-    ),
-    await sealWrap([secret], [creator]),
-  ];
-}
-
-async function sealGroup(group: GroupId, body: Body, epoch: Epoch): Promise<Uint8Array> {
-  const plaintext = JSON.stringify({ concord: 1, group, ...body });
-  return encrypt(encoder.encode(plaintext), [epoch.recipient]);
-}
-
-async function sealWrap(secrets: string[], recipients: PublicIdentity[]): Promise<Uint8Array> {
-  return encrypt(encoder.encode(JSON.stringify({ concord: 1, secrets })), recipients);
-}
-
-function readWrap(value: unknown): string[] | undefined {
-  if (!isRecord(value) || value.concord !== 1 || !Array.isArray(value.secrets)) return undefined;
-  const secrets = value.secrets;
-  return secrets.every((secret) => typeof secret === "string") ? (secrets as string[]) : undefined;
-}
-
-function readBody(value: unknown): Body {
+function readRecord(value: unknown): Record {
   const invalid = () => new Rejected("authority", "Malformed record");
-  if (!isRecord(value) || value.concord !== 1) throw invalid();
-  if (Array.isArray(value.events)) {
-    if (!Number.isSafeInteger(value.version) || (value.version as number) < 1) throw invalid();
-    try {
-      return {
-        op: "events",
-        events: value.events.map(captureEvent),
-        version: value.version as number,
-      };
-    } catch {
-      throw invalid();
-    }
-  }
+  if (!isRecord(value) || !isGroupId(value.group)) throw invalid();
+  const { group } = value;
   try {
-    if (value.op === "create" && typeof value.model === "string" && Array.isArray(value.members)) {
-      return {
-        op: "create",
-        model: value.model,
-        members: value.members.map(readMember),
-      };
+    if (value.op === "create" && typeof value.model === "string" && isRecipient(value.recipient)) {
+      return { op: "create", group, model: value.model, recipient: value.recipient };
     }
     if (value.op === "set" && (value.role === "member" || value.role === "admin")) {
-      return { op: "set", identity: validatePublicIdentity(value.identity), role: value.role };
+      return {
+        op: "set",
+        group,
+        identity: validatePublicIdentity(value.identity),
+        role: value.role,
+      };
     }
-    if (value.op === "remove") {
-      return { op: "remove", identity: validatePublicIdentity(value.identity) };
+    if (value.op === "remove" && isRecipient(value.recipient)) {
+      const identity = validatePublicIdentity(value.identity);
+      return { op: "remove", group, identity, recipient: value.recipient };
+    }
+    if (
+      value.op === "wrap" &&
+      typeof value.to === "string" &&
+      typeof value.ciphertext === "string"
+    ) {
+      return { op: "wrap", group, to: value.to, ciphertext: value.ciphertext };
+    }
+    if (
+      value.op === "events" &&
+      Number.isSafeInteger(value.epoch) &&
+      typeof value.ciphertext === "string"
+    ) {
+      return { op: "events", group, epoch: value.epoch as number, ciphertext: value.ciphertext };
     }
   } catch {
     throw invalid();
@@ -589,11 +571,15 @@ function readBody(value: unknown): Body {
   throw invalid();
 }
 
-function readMember(value: unknown): Member {
-  if (!isRecord(value) || (value.role !== "member" && value.role !== "admin")) {
-    throw new Error("Malformed member");
+function readEvents(value: unknown): { events: Event[]; version: number } {
+  const invalid = () => new Rejected("authority", "The events can't be read with the epoch's key");
+  if (!isRecord(value) || !Array.isArray(value.events)) throw invalid();
+  if (!Number.isSafeInteger(value.version) || (value.version as number) < 1) throw invalid();
+  try {
+    return { events: value.events.map(captureEvent), version: value.version as number };
+  } catch {
+    throw invalid();
   }
-  return { identity: validatePublicIdentity(value.identity), role: value.role };
 }
 
 function captureEvent(value: unknown): Event {
@@ -620,7 +606,7 @@ function isJson(value: unknown): value is Json {
   );
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+function isRecord(value: unknown): value is { [key: string]: unknown } {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
@@ -628,10 +614,12 @@ function isGroupId(value: unknown): value is GroupId {
   return typeof value === "string" && /^group:[A-Za-z0-9_-]{22}$/.test(value);
 }
 
-function currentEpoch(group: GroupState): Epoch {
-  const epoch = group.epochs.get(group.current);
-  if (!epoch) throw new Error("This identity does not hold the group's current key");
-  return epoch;
+function isRecipient(value: unknown): value is string {
+  return typeof value === "string" && /^age1[02-9ac-hj-np-z]{58}$/.test(value);
+}
+
+function newGroupId(): GroupId {
+  return `group:${base64urlnopad.encode(crypto.getRandomValues(new Uint8Array(16)))}`;
 }
 
 function lastAdmin(group: GroupState, id: string): boolean {
@@ -645,12 +633,15 @@ function cloneReplay(replay: Replay): Replay {
     groups: new Map(
       [...replay.groups].map(([id, group]) => [
         id,
-        { ...group, members: new Map(group.members), epochs: new Map(group.epochs) },
+        {
+          ...group,
+          members: new Map(group.members),
+          recipients: [...group.recipients],
+          secrets: new Map(group.secrets),
+        },
       ]),
     ),
-    secrets: [...replay.secrets],
-    established: new Map(replay.established),
-    wraps: new Set(replay.wraps),
+    wrapped: new Map([...replay.wrapped].map(([id, epochs]) => [id, new Map(epochs)])),
     rejected: [...replay.rejected],
     unreadable: replay.unreadable,
     authored: new Map(replay.authored),

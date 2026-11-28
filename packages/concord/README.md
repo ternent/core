@@ -53,9 +53,9 @@ throws for a group with a different model or a newer version than yours.
 | `commit()` / `discard()`               | Signs the draft as one commit / drops it                               |
 | `draft`                                | `{ group, events, state }` or `null`                                   |
 | `state(group?)`                        | A readable group's state; the default group when omitted               |
-| `groups`                               | Readable groups with their members and roles                           |
+| `groups`                               | Every group with its members and roles; membership is public           |
 | `rejected`                             | Commits with no effect, with `reason` `"authority"` or `"application"` |
-| `unreadable`                           | How many entries none of your keys open                                |
+| `unreadable`                           | How many events entries are in groups you can't read                   |
 | `head`, `export()`                     | The head commit ID and the document bytes                              |
 | `createGroup()`                        | A new group with you as its admin                                      |
 | `setMember(identity, { group, role })` | Adds a member or changes a role; admins only                           |
@@ -75,14 +75,18 @@ Each group's state is built only from its own events, so every member of a group
 the same state whatever other groups they are in. A new member receives every past key and
 reads the whole history. Removing a member gives the group a new key for future events;
 they keep what they already had. Removal from the default group does not remove anyone from
-other groups. A removed member is not told: their copy shows the group as it was when they
-last could read it.
+other groups.
+
+Membership records are public: each group's creation, members, roles and key epochs are
+signed entries anyone can read. Keys reach members in wraps, and a wrapped key is used only
+if it matches the epoch's public recipient, so a forged or mislabelled key changes nothing.
 
 ## What Concord guarantees
 
 - Anyone holding the file can verify its history is intact and signed by the keys it names.
-- A group's members can check who was allowed to make each change in that group.
-- Readers with the same group history, keys and model compute the same state for it.
+- Anyone holding the file can check that every accepted change was made by someone allowed
+  to make it.
+- Readers who hold a group's keys compute the same state for it.
 
 A signed commit that breaks a group's rules stays in the history as evidence, changes
 nothing, and appears in `rejected`. A document whose history fails Ledger verification does
@@ -90,11 +94,10 @@ not open.
 
 ## What the raw file can reveal
 
-Without keys, someone holding the file can see each commit's signer key (so an author's
-activity is linkable), its claimed time, the shape of the history, how many entries each
-commit has, ciphertext sizes, and how many people a key was wrapped to. Those can hint at
-the kind and volume of activity. Group IDs, models, membership, roles, event types and data
-are encrypted.
+Without keys, someone holding the file can see every commit's signer key and claimed time,
+every group with its model ID, members and roles, every addition, role change and removal,
+each epoch's public key and who was sent which keys, and which group and epoch each events
+entry belongs to, with its size. Event types and event data are encrypted.
 
 ## Rebase
 
@@ -106,8 +109,6 @@ someone else's unpublished commits, and while a draft is open.
 
 ## Limits
 
-Readers try every key they hold on every entry, because entries carry no group label. Opening
-took about 90 ms with 10 groups and 330 ms with 30 in a local measurement, growing with groups
-times entries. Storage, sync, group names and UI belong to the application.
+Storage, sync, group names and UI belong to the application.
 
 License: ISC.

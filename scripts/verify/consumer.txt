@@ -54,7 +54,15 @@ const notes = defineModel({
 const concordVector = JSON.parse(readFileSync("concord-vector.json", "utf8"));
 for (const [name, backup] of Object.entries(concordVector.identities)) {
   const doc = await openDocument(bytes(concordVector.document), { model: notes, identity: await restoreIdentity(backup) });
-  const groups = Object.fromEntries(doc.groups.map((g) => [g.default ? "default" : "team", doc.state(g.id)]));
+  const groups = Object.fromEntries(
+    doc.groups.map((g) => {
+      try {
+        return [g.default ? "default" : "team", doc.state(g.id)];
+      } catch {
+        return [g.default ? "default" : "team", null];
+      }
+    }),
+  );
   assert.deepEqual({ groups, unreadable: doc.unreadable, rejected: doc.rejected.length }, concordVector.expected[name]);
 }
 const doc = await createDocument({ model: notes, identity: alice });

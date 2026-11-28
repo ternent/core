@@ -284,7 +284,11 @@ test("replay rejects every membership and events record its authority rules forb
       [{ op: "remove", group, identity: carol.publicIdentity, recipient: fresh }],
       "Not a member",
     ],
-    [mallory, [{ op: "create", group, model: "notes", recipient: fresh }], "The group exists"],
+    [
+      mallory,
+      [{ op: "create", group, model: "notes", version: 1, recipient: fresh }],
+      "The group exists",
+    ],
     [alice, [await eventsEntry(other, 0, note, [recipients[1]])], "Unknown group"],
     [
       alice,
@@ -405,7 +409,7 @@ test("a wrap holding something that isn't a key neither breaks opening nor block
   const own: GroupId = `group:${base64urlnopad.encode(new Uint8Array(16).fill(3))}`;
   const ownRecipient = await identityToRecipient(await generateX25519Identity());
   const withGarbage = await forge(bytes, mallory, [
-    { op: "create", group: own, model: "notes", recipient: ownRecipient },
+    { op: "create", group: own, model: "notes", version: 1, recipient: ownRecipient },
     await wrapEntry(own, { 0: "garbage" }, bob),
   ]);
   const nextEpoch = await forge(withGarbage, mallory, [
@@ -435,7 +439,7 @@ test("a group created with another group's key is rejected, so a relabelled wrap
     )!;
   const copycat = `group:${base64urlnopad.encode(new Uint8Array(16).fill(4))}`;
   const forged = await forge(bytes, mallory, [
-    { op: "create", group: copycat, model: "notes", recipient: recipients[0] },
+    { op: "create", group: copycat, model: "notes", version: 1, recipient: recipients[0] },
     { ...bobsWrap, group: copycat },
   ]);
   const bobs = await openDocument(forged, { model: notes, identity: bob });
@@ -531,6 +535,58 @@ test("events in an unsupported group count as unreadable only for readers withou
   expect(() => holder.state(team)).toThrow(/needs model version 2/);
   expect(holder.unreadable).toBe(0);
   expect(holder.rejected).toEqual([]);
+});
+
+test("only an admin can raise a group's model version", async () => {
+  const { alice, mallory, group, bytes, recipients } = await team();
+  const huge = {
+    op: "events",
+    group,
+    epoch: 1,
+    ciphertext: base64urlnopad.encode(
+      await encrypt(
+        encoder.encode(
+          JSON.stringify({ events: [put("x", "lock")], version: Number.MAX_SAFE_INTEGER }),
+        ),
+        [recipients[1]],
+      ),
+    ),
+  };
+  const locked = await openDocument(await forge(bytes, mallory, [huge]), {
+    model: notes,
+    identity: alice,
+  });
+  expect(locked.rejected).toEqual([
+    expect.objectContaining({
+      reason: "authority",
+      message: "Only an admin can raise the group's model version",
+    }),
+  ]);
+  expect(locked.state(group)).toEqual({ notes: {} });
+  await locked.removeMember(mallory.publicIdentity, { group });
+
+  const v2 = defineModel<Notes>({
+    ...notes,
+    version: 2,
+    reduce: (state, event) =>
+      event.type === "note.tag"
+        ? state
+        : notes.reduce(state, event, { author: alice.publicIdentity, version: 2 }),
+  });
+  const upgraded = await openDocument(locked.export(), { model: v2, identity: alice });
+  upgraded.stage({ type: "note.tag", data: null }, { group });
+  await upgraded.commit();
+  const older = await openDocument(upgraded.export(), { model: notes, identity: alice });
+  expect(() => older.state(group)).toThrow(/needs model version 2/);
+  expect(older.rejected).toHaveLength(1);
+});
+
+test("a group created on a newer model version refuses older readers", async () => {
+  const { alice } = await people();
+  const v2 = defineModel<Notes>({ ...notes, version: 2 });
+  const doc = await createDocument({ model: v2, identity: alice });
+  const older = await openDocument(doc.export(), { model: notes, identity: alice });
+  expect(() => older.state()).toThrow(/needs model version 2/);
 });
 
 test("reduce receives frozen state, so a mutating reducer cannot change accepted state", async () => {

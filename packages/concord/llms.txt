@@ -41,8 +41,9 @@ const bytes = doc.export(); // store or sync these bytes; Concord does neither
 - Roles: `"member"` and `"admin"`. Only admins change membership; the last admin stays.
 - Adding a member reveals the group's whole history to them. Removal rotates the key for the
   future only.
-- Bump `version` when `reduce` rules change, and keep handling old events; older apps refuse
-  newer groups.
+- Bump `version` when `reduce` rules change, and keep handling old events. Only an admin's
+  commit raises a group's version, so upgrade with an admin first; older apps then refuse
+  the group.
 - Concord never merges diverged copies. To carry work across, open the other copy and stage
   and commit your events again.
 - Admins are trusted to distribute keys honestly; Concord can't detect an admin leaving a

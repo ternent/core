@@ -45,6 +45,9 @@ type GroupState = {
   // This identity's secrets for the epochs it holds.
   secrets: Map<number, string>;
   state: Json;
+  // The highest model version the group has accepted. Only an admin's commit raises it, so a
+  // member can't make the group unreadable by claiming a version no model will reach.
+  version: number;
   unsupported?: string;
 };
 type Replay = {
@@ -59,7 +62,7 @@ type Replay = {
   unreadable: number;
 };
 type Record =
-  | { op: "create"; group: GroupId; model: string; recipient: string }
+  | { op: "create"; group: GroupId; model: string; version: number; recipient: string }
   | { op: "set"; group: GroupId; identity: PublicIdentity; role: Role }
   | { op: "remove"; group: GroupId; identity: PublicIdentity; recipient: string }
   | { op: "wrap"; group: GroupId; to: string; ciphertext: string }
@@ -160,7 +163,7 @@ class ConcordDocument<S extends Json> {
   async createGroup(): Promise<GroupId> {
     this.#noDraft();
     const id = newGroupId();
-    await this.#append(await createRecords(id, this.#model.id, this.#identity.publicIdentity));
+    await this.#append(await createRecords(id, this.#model, this.#identity.publicIdentity));
     return id;
   }
 
@@ -252,7 +255,7 @@ class ConcordDocument<S extends Json> {
     model: Model<S>,
     identity: Identity,
   ): Promise<ConcordDocument<S>> {
-    const records = await createRecords(newGroupId(), model.id, identity.publicIdentity);
+    const records = await createRecords(newGroupId(), model, identity.publicIdentity);
     const history = await createLedger({
       signer: identity,
       entries: records.map((record) => ({ kind: KIND, payload: record as JsonObject })),
@@ -274,15 +277,7 @@ export async function openDocument<S extends Json>(
   bytes: Uint8Array,
   input: { model: Model<S>; identity: Identity },
 ): Promise<Document<S>> {
-  return open(bytes, input.model, input.identity);
-}
-
-async function open<S extends Json>(
-  bytes: Uint8Array,
-  model: Model<S>,
-  identity: Identity,
-): Promise<ConcordDocument<S>> {
-  return replayHistory(await openLedger(bytes), model, identity);
+  return replayHistory(await openLedger(bytes), input.model, input.identity);
 }
 
 // Wraps are read before replay because a member added later is sent keys for epochs that
@@ -372,8 +367,8 @@ async function applyRecord<S extends Json>(
       recipients: [],
       secrets: new Map(),
       state: deepFreeze(model.initial()),
-      unsupported:
-        record.model === model.id ? undefined : `Group ${record.group} uses model ${record.model}`,
+      version: record.version,
+      unsupported: unsupported(record.group, record.model, record.version, model),
     };
     replay.groups.set(record.group, group);
     await startEpoch(group, record.recipient, replay);
@@ -396,9 +391,13 @@ async function applyRecord<S extends Json>(
     }
     if (group.unsupported) return;
     const { events, version } = readEvents(await tryDecrypt(record.ciphertext, secret));
-    if (version > model.version) {
-      group.unsupported = `Group ${group.id} needs model version ${version}`;
-      return;
+    if (version > group.version) {
+      if (author.role !== "admin") {
+        throw new Rejected("authority", "Only an admin can raise the group's model version");
+      }
+      group.version = version;
+      group.unsupported = unsupported(group.id, model.id, version, model);
+      if (group.unsupported) return;
     }
     let state = group.state as S;
     try {
@@ -461,12 +460,13 @@ async function recipientOf(secret: string): Promise<string | undefined> {
 
 async function createRecords(
   group: GroupId,
-  model: string,
+  model: { id: string; version: number },
   creator: PublicIdentity,
 ): Promise<Record[]> {
   const secret = await generateX25519Identity();
+  const recipient = await identityToRecipient(secret);
   return [
-    { op: "create", group, model, recipient: await identityToRecipient(secret) },
+    { op: "create", group, model: model.id, version: model.version, recipient },
     await wrap(group, { 0: secret }, creator),
   ];
 }
@@ -493,8 +493,14 @@ function readRecord(value: unknown): Record {
   if (!isRecord(value) || !isGroupId(value.group)) throw invalid();
   const { group } = value;
   try {
-    if (value.op === "create" && typeof value.model === "string" && isRecipient(value.recipient)) {
-      return { op: "create", group, model: value.model, recipient: value.recipient };
+    if (
+      value.op === "create" &&
+      typeof value.model === "string" &&
+      isVersion(value.version) &&
+      isRecipient(value.recipient)
+    ) {
+      const { model, version, recipient } = value;
+      return { op: "create", group, model, version, recipient };
     }
     if (value.op === "set" && (value.role === "member" || value.role === "admin")) {
       return {
@@ -531,7 +537,7 @@ function readRecord(value: unknown): Record {
 function readEvents(value: unknown): { events: Event[]; version: number } {
   const invalid = () => new Rejected("authority", "The events can't be read with the epoch's key");
   if (!isRecord(value) || !Array.isArray(value.events)) throw invalid();
-  if (!Number.isSafeInteger(value.version) || (value.version as number) < 1) throw invalid();
+  if (!isVersion(value.version)) throw invalid();
   try {
     return { events: value.events.map(captureEvent), version: value.version as number };
   } catch {
@@ -569,6 +575,21 @@ function isRecord(value: unknown): value is { [key: string]: unknown } {
 
 function isGroupId(value: unknown): value is GroupId {
   return typeof value === "string" && /^group:[A-Za-z0-9_-]{22}$/.test(value);
+}
+
+function isVersion(value: unknown): value is number {
+  return Number.isSafeInteger(value) && (value as number) >= 1;
+}
+
+function unsupported(
+  group: GroupId,
+  id: string,
+  version: number,
+  model: { id: string; version: number },
+): string | undefined {
+  if (id !== model.id) return `Group ${group} uses model ${id}`;
+  if (version > model.version) return `Group ${group} needs model version ${version}`;
+  return undefined;
 }
 
 function isRecipient(value: unknown): value is string {

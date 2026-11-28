@@ -38,9 +38,11 @@ A model is an `id`, a `version`, `initial()` and `reduce(state, event, { author,
 `reduce` is synchronous and pure. It receives frozen state and returns the next state;
 throwing rejects the event. An event is `{ type, data }` with JSON `data`.
 
-Each group pins the model ID that created it, and each commit records the model version.
-A newer model must replay older events exactly; `version` lets `reduce` branch. `state`
-throws for a group with a different model or a newer version than yours.
+Each group's creation records its model ID and version, and each commit records the model
+version it was written with. Only an admin's commit can raise the group's version, so a
+member can't lock others out by claiming a version no app has. A newer model must replay
+older events exactly; `version` lets `reduce` branch. `state` throws for a group with a
+different model or a newer version than yours.
 
 ## Document
 

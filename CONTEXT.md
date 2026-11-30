@@ -1,125 +1,63 @@
-# Concord
+# Ternent vocabulary
 
-Concord is the domain of portable, signed application documents whose trusted state is
-rebuilt from their history. This glossary defines the language used across the runtime,
-protocol, documentation, and examples.
+The words used across the libraries, their READMEs and examples. Ternent documents are
+portable, signed histories whose application state is rebuilt by replaying them.
 
-## Document and history
+## History
 
-**Concord document**:
-A portable, single-head snapshot holding a signed commit history and the declarations
-needed to interpret it.
-_Avoid_: Ledger, database, workspace
+**Identity**: one Ed25519 key pair, created or restored by `@ternent/identity`. Its
+`publicIdentity` is safe to share; the private seed leaves only through `export()`.
 
-**Entry**:
-An immutable unit of recorded system or application meaning contained in a commit.
-_Avoid_: Row, mutation, action
+**Proof**: a Seal signature over a content hash, naming its signer and claimed time.
 
-**Commit**:
-A signed boundary containing one or more ordered entries and a link to its parent.
-_Avoid_: Save, transaction
+**History**: an immutable Ledger history of commits, verified when opened.
+_Avoid_: database, log file
 
-**Head**:
-The commit selected as the tip of a Concord document snapshot.
-_Avoid_: Latest version, current state
+**Commit**: a signed step in a history, naming its parent and holding ordered entries.
+The first commit is **genesis**; its ID is the **document ID**. The last is the **head**.
 
-**Document ID**:
-The genesis commit identifier shared by every snapshot in one document lineage.
-_Avoid_: Head, storage key
+**Entry**: one stored item in a commit. In a Concord document every entry is a public
+record; only protected application batches and the private keys inside grants are age
+ciphertext.
 
-**Divergence**:
-The relationship between two valid snapshots whose heads share history but neither head
-is an ancestor of the other.
-_Avoid_: Invalid document, automatic merge
+**Diverged**: two copies that share a commit but each moved on from it. Ledger reports
+copies as equal, ahead, behind, diverged or unrelated, and never merges them.
 
-**Replay**:
-Deterministic reconstruction from the ordered entries in a Concord document.
-_Avoid_: Loading, event handling
+## Concord documents
 
-**Projection**:
-Derived state produced by replay and never treated as the authoritative record.
-_Avoid_: Document state, source of truth
+**Document**: a portable application database: a history read through a model by one identity.
+Plaintext does not imply public access; the application owns access to the document itself.
 
-**Draft**:
-An unpublished local group of intended entries awaiting one explicit commit. Its preview
-is provisional and does not change the selected committed head.
-_Avoid_: Unsigned history, saved document
+**Model**: an application's `id`, `version`, `initial()` state and `reduce` function.
+Its definition is captured when opening or creating a document. The model ID is fixed in
+signed genesis; authored batches carry historical application versions for the reducer.
+An unsupported readable version refuses opening. There is no version ratchet.
 
-## Identity and authority
+**Event**: `{ type, data }`, a fact an application records. Events are staged into a
+**draft** and signed together by `commit`.
+_Avoid_: command, action
 
-**Public identity**:
-A versioned Ed25519 public key and its derived identifier, safe to record and share.
-_Avoid_: User, account, profile
+**Batch**: one commit's application events, all plaintext or encrypted to one permission.
+A readable batch applies atomically for that reader; unreadable batches are skipped.
 
-**Identity capability**:
-Private identity material and the operations it authorizes, held by the host outside a
-Concord document.
-_Avoid_: Private identity record, document identity
+**State**: one reader's accepted, readable events reduced through its model. It is derived,
+never stored, and can be partial. Agreement requires equivalent readable histories and
+models; different keys can lead to different states and rejections.
+_Avoid_: projection, snapshot
 
-**Capability**:
-An authority such as read, write, grant, or administer that a system extension assigns
-to a public identity.
-_Avoid_: Role, permission flag
+**Permission**: a reusable native age X25519 encryption capability, identified by its public
+recipient. Its descriptive name need not be unique. A permission selects record encryption,
+not application structure or writing authority.
 
-**Audience**:
-The identities allowed to decrypt a protected entry.
-_Avoid_: Role, access level
+**Grant**: an append-only, encrypted copy of a permission's private key addressed to an
+identity. Any holder can share it; later grants unlock historical records. Grant metadata
+is public and does not prove another identity recovered a working key. Disclosed secrets
+cannot be revoked; a new permission changes confidentiality for future records.
 
-**Privacy group**:
-A managed audience with shared encryption material and membership history. Membership,
-past key possession, and authority to write are separate facts.
-_Avoid_: Role, team
+**Rejected**: a signed commit that fails Concord's record contract or its readable
+application batch fails the reader's model. It remains evidence and changes no accepted
+state. Rejection is relative to that reader's available history and model.
 
-**Audience epoch**:
-A generation of a privacy group's encryption material. A later epoch protects future
-entries without retracting knowledge of earlier entries.
-_Avoid_: Identity rotation, erased access
-
-## Runtime
-
-**Host**:
-The trusted application environment that supplies identity capabilities, storage, and
-approved extension implementations to Concord.
-_Avoid_: Server, owner
-
-**System profile**:
-The declared set of system semantics required to interpret a document, including
-identity, authority, and privacy behavior.
-_Avoid_: Core plugin bundle, user system
-
-**System extension**:
-A host-trusted implementation of system semantics that runs before application replay
-and owns identities, capabilities, and encryption.
-_Avoid_: First-class plugin, application plugin
-
-**Application model**:
-The single, versioned domain contract selected when a document is created, expressed
-through commands, events, validation, and reducers.
-_Avoid_: App type, replay plugin
-
-**Application projection**:
-Application state rebuilt from the authorized and decrypted events exposed by the
-system profile.
-_Avoid_: Database, document contents
-
-**Inspection handle**:
-A read-only view of a document that exposes history and diagnostics when a trusted
-application projection cannot be produced.
-_Avoid_: Broken runtime, partial app
-
-**Freshness anchor**:
-A head or checkpoint remembered outside a document and used to detect an older or
-divergent snapshot served later.
-_Avoid_: Signature, timestamp
-
-## Boundaries
-
-**Storage adapter**:
-A replaceable integration that reads and writes complete Concord documents. Richer
-synchronization behavior belongs to the adapter rather than the Concord runtime.
-_Avoid_: Concord backend, sync engine
-
-**Identity directory**:
-An optional service or application facility that maps public identities to profiles,
-presence, discovery, or peer connections.
-_Avoid_: Concord user system, profile plugin
+**Unreadable**: an encrypted application batch record this reader holds no permission key
+for. It is neither invalid nor empty; its permission, author and ciphertext size remain
+visible. Its event count, types, data and model version require decryption.

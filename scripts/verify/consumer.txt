@@ -1,0 +1,103 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createIdentity, recoverIdentity, restoreIdentity, verify } from "@ternent/identity";
+import { createSealHash, createSealProof, verifySealProof } from "@ternent/seal";
+import { decrypt, encrypt } from "@ternent/armour";
+import { createLedger, createWriter, openLedger } from "@ternent/ledger";
+import { createDocument, defineModel, openDocument } from "@ternent/concord";
+
+const bytes = (text) => new TextEncoder().encode(text);
+
+const alice = await createIdentity();
+const restored = await restoreIdentity(alice.export());
+assert.deepEqual(restored.publicIdentity, alice.publicIdentity);
+const signature = await alice.sign(bytes("signed"));
+assert.equal(await verify(alice.publicIdentity, bytes("signed"), signature), true);
+assert.equal(await verify(alice.publicIdentity, bytes("changed"), signature), false);
+const words = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+assert.equal((await recoverIdentity(words, "TREZOR")).publicIdentity.publicKey, "6IBjlSqvqPfmXohZXC-oqbjX71wHutV9vvrRtw5VrUE");
+
+const proof = await createSealProof({ signer: alice, subject: { hash: await createSealHash(bytes("artifact")) } });
+assert.deepEqual(await verifySealProof(proof, bytes("artifact")), { valid: true, signatureValid: true, hashMatch: true });
+assert.equal((await verifySealProof(proof, bytes("other"))).hashMatch, false);
+
+const bob = await createIdentity();
+const ciphertext = await encrypt(bytes("shared"), [alice.publicIdentity, bob.publicIdentity]);
+assert.deepEqual(await decrypt(ciphertext, bob), bytes("shared"));
+const locked = await encrypt(bytes(alice.export()), { passphrase: "correct horse" });
+assert.equal(new TextDecoder().decode(await decrypt(locked, { passphrase: "correct horse" })), alice.export());
+await assert.rejects(decrypt(ciphertext, await createIdentity()));
+
+const ledgerVector = JSON.parse(readFileSync("ledger-vector.json", "utf8"));
+const canonical = (value) =>
+  Array.isArray(value)
+    ? `[${value.map(canonical).join(",")}]`
+    : value && typeof value === "object"
+      ? `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`).join(",")}}`
+      : JSON.stringify(value);
+const opened = await openLedger(bytes(canonical(ledgerVector.document)));
+assert.equal(opened.head, ledgerVector.expected.head);
+const writer = createWriter(await createLedger({ signer: alice }), alice);
+writer.append({ kind: "note", payload: { text: "hello" } });
+const history = await writer.commit();
+assert.equal((await openLedger(history.export())).compare(history), "equal");
+
+const notes = defineModel({
+  id: "notes",
+  version: 1,
+  initial: () => ({ notes: {} }),
+  reduce(state, event) {
+    if (event.type === "note.put") return { notes: { ...state.notes, [event.data.id]: event.data.title } };
+    throw new Error(`Unknown event ${event.type}`);
+  },
+});
+const concordVector = JSON.parse(readFileSync("concord-vector.json", "utf8"));
+for (const [name, backup] of Object.entries(concordVector.identities)) {
+  const reader = await openDocument(bytes(concordVector.document), { model: notes, identity: await restoreIdentity(backup) });
+  assert.deepEqual({ state: reader.state, unreadable: reader.unreadable, rejected: reader.rejected, permissions: reader.permissions }, concordVector.expected[name]);
+  assert.equal(reader.head, concordVector.head);
+  assert.deepEqual(reader.grants, concordVector.grants);
+  assert.deepEqual(reader.export(), bytes(concordVector.document));
+}
+const doc = await createDocument({ model: notes, identity: alice });
+doc.stage({ type: "note.put", data: { id: "1", title: "public" } });
+await doc.commit();
+const financial = await doc.createPermission("records");
+const personal = await doc.createPermission("records");
+doc.stage({ type: "note.put", data: { id: "2", title: "financial" } }, { permission: financial });
+await doc.commit();
+doc.stage({ type: "note.put", data: { id: "3", title: "personal" } }, { permission: personal });
+await doc.commit();
+await doc.grantPermission(financial, bob.publicIdentity);
+const bobs = await openDocument(doc.export(), { model: notes, identity: bob });
+assert.deepEqual(bobs.state, { notes: { 1: "public", 2: "financial" } });
+assert.equal(bobs.unreadable, 1);
+assert.deepEqual(bobs.permissions, [
+  { id: financial, name: "records", canDecrypt: true },
+  { id: personal, name: "records", canDecrypt: false },
+]);
+const carol = await createIdentity();
+await bobs.grantPermission(financial, carol.publicIdentity);
+const carols = await openDocument(bobs.export(), { model: notes, identity: carol });
+assert.deepEqual(carols.state, bobs.state);
+assert.deepEqual(carols.grants, bobs.grants);
+assert.equal(Reflect.set(bobs.permissions[0], "name", "changed"), false);
+assert.equal(Reflect.set(bobs.grants[0], "to", "changed"), false);
+const snapshot = bobs.permissions;
+Reflect.set(snapshot, "length", 0);
+assert.equal(bobs.permissions.length, 2);
+const staged = { type: "note.put", data: { id: "4", title: "captured" } };
+bobs.stage(staged, { permission: financial });
+staged.data.title = "mutated";
+assert.equal(Reflect.set(bobs.draft.events[0].data, "title", "changed"), false);
+await bobs.commit();
+assert.equal((await openDocument(bobs.export(), { model: notes, identity: bob })).state.notes["4"], "captured");
+assert.throws(() => bobs.stage({ type: "note.put", data: { id: "fraction", title: 0.5 } }), /safe integer/);
+assert.throws(() => bobs.stage({ type: "note.put", data: { id: "blind", title: "denied" } }, { permission: personal }), /permission's key/);
+const encryptedDocument = await encrypt(bobs.export(), [alice.publicIdentity, bob.publicIdentity]);
+const unlocked = await openDocument(await decrypt(encryptedDocument, bob), { model: notes, identity: bob });
+assert.equal(unlocked.head, bobs.head);
+assert.deepEqual(unlocked.state, bobs.state);
+assert.equal(unlocked.unreadable, bobs.unreadable);
+
+console.log(`All five installed libraries and their saved vectors pass on ${process.version}`);

@@ -1,116 +1,186 @@
 # @ternent/concord
 
-[Agent interface guide](llms.txt): public imports, examples and lifecycle contracts.
+[Agent interface guide](llms.txt) · [Stored format and replay contract](SPEC.md)
 
-A framework composing Ledger, Identity and Armour into portable signed documents
-with independent encrypted groups and explicit application replay coverage.
-The runtime implements
-create → dispatch/commit → export → open → verify → replay → inspect.
+A portable, verifiable application database reconstructed from signed Ledger history.
+There is one model and one application state per reader. Plaintext is the default;
+permissions optionally encrypt records and grants distribute their reusable keys.
 
-Concord stores its framework records inside the common `ledger` v1 container.
-Ledger owns entry staging, commit construction, signatures, verification and ordered
-history. The signed genesis commit's `metadata.concord` declares the system and model.
-A raw Ledger entry keeps its `system` or `application` kind, with the framework
-envelope in `subject.payload.data`. Encrypted application values remain ciphertext;
-Ledger's JSON envelope does not make them plaintext.
+A permission is a cryptographic capability, not an application role. Signatures establish
+authorship; the application's reducer decides domain validity and authoring policy.
+Storage, access to the document, publication, synchronization and presentation belong to
+the consumer. Plaintext does not imply public distribution.
 
-Concord retains command-intent drafts and model previews. When committing, it creates
-a private Ledger candidate, prepares/encrypts and appends the entries, commits through
-Ledger, and validates full system and application replay before adopting the candidate.
-Failures retain the active signed history and command draft. Storage publication is
-still separate. A standalone Ledger reader can verify/export the same container
-without a Concord model, decryptor or permission system.
-
-This alpha breaks the former Concord-only signed container; no legacy import or
-conversion adapter is included. See [the current profile](../../docs/concord/alpha-protocol.md)
-and [ADR 0018](../../docs/adr/0018-use-one-ledger-container-for-concord.md).
+## A plaintext application database
 
 ```ts
-import { createDocument, openDocument } from "@ternent/concord";
-import { createStandardSystemProfile } from "@ternent/concord/system";
-import { registerModel } from "@ternent/concord/testing";
-import { generateIdentity } from "@ternent/armour";
-const generated = await generateIdentity();
-if (!generated.ok) throw new Error(generated.error.code);
-const system = createStandardSystemProfile();
-const created = await createDocument({ model: registerModel, system, identity: generated.value });
-if (!created.ok) throw new Error(created.error.code);
-const committed = await created.value.dispatch("set", { value: "hello Concord" });
-if (!committed.ok) throw new Error(committed.error.code);
-const reopened = await openDocument({
-  bytes: created.value.export(),
-  model: registerModel,
-  system,
-  signer: generated.value,
+import { createIdentity } from "@ternent/identity";
+import { createDocument, defineModel, openDocument } from "@ternent/concord";
+
+type Notes = { notes: { [id: string]: string } };
+const notes = defineModel<Notes>({
+  id: "notes",
+  version: 1,
+  initial: () => ({ notes: {} }),
+  reduce(state, event, { author, version }) {
+    // The application can check the verified author and historical event version here.
+    const data = event.data as { id?: string; title?: string } | null;
+    if (event.type !== "note.put" || typeof data?.id !== "string" || typeof data.title !== "string")
+      throw new Error("Invalid note");
+    return { notes: { ...state.notes, [data.id]: data.title } };
+  },
 });
-const report = await reopened.verify();
-const replayed = await reopened.replay();
+
+const alice = await createIdentity();
+const doc = await createDocument({ model: notes, identity: alice });
+doc.stage({ type: "note.put", data: { id: "1", title: "Plaintext" } });
+await doc.commit();
+const reopened = await openDocument(doc.export(), { model: notes, identity: alice });
+reopened.state; // { notes: { 1: "Plaintext" } }
 ```
 
-Root exports the lifecycle, model definition helper, and their public types.
-`/protocol` verifies bytes without a model, runtime, decryption or age import.
-`/system` supplies the standard private profile, `setMember`, `removeMember`, and
-`createGroup` and specialist types. `document` is the default group. A default-group
-writer may create an independently administered group; the document owner gets no
-automatic access. Pass `{ audience, identity, capabilities }` to `setMember` and
-`{ audience, identityId }` to `removeMember`; omitting audience selects `document`.
-Admission/re-admission grants that group's full history. Removal rotates only that
-group's future key; retained historical access remains readable.
-`/testing` supplies the exact register model, literal model-conformance checks, and
-copied-buffer artifact storage. `createMemoryExpectedHeadStore()` additionally offers
-`expectedHead: true` and atomic `writeExpected(bytes, expectedHead)` for writers sharing
-that reference instance. Null means create-only; a conflict returns `HEAD_CONFLICT`
-with copied `error.remote` bytes. No test runner is a production dependency.
+No permission configuration is needed. Another identity can open the same bytes and
+write plaintext when the model accepts its events. A valid signature alone does not
+establish application authorization.
 
-Storage publication is explicitly separate from dispatch/commit. Failed I/O or head
-conflict preserves local history and drafts. Retain both local and remote snapshots;
-compare them with `/protocol` and select explicitly. Expected-head comparison does
-not provide ancestry policy, model validity or read freshness; use a remembered anchor
-when opening. These are in-memory reference helpers, with no cross-process/provider
-atomicity claim. See [the storage contract](../../docs/concord/storage-boundary.md).
+## Selectively encrypt records
 
-Immediate commits are the default. Pass `mode: "draft"` to create/open to stage
-application commands in memory. `draft()` returns `{ baseHead, entryCount, preview }`;
-subsequent commands decide against that preview. `state()`, `inspect()`, `export()`,
-`verify()` and `replay()` continue to describe committed history.
+```ts
+const financial = await doc.createPermission("financial");
+doc.stage({ type: "note.put", data: { id: "2", title: "Invoice" } }, { permission: financial });
+await doc.commit();
 
-Call `commit({ message: "Group edits" })` to encrypt the staged events and create one
-signed commit, or `discardDraft()` to drop the preview. Genesis always commits
-immediately. Drafts are volatile and never included in exports. Failed dispatch or
-commit retains the previous committed state and any successful staged work for retry.
-Pending command intents stay in memory. Consumers choose immediate or draft authoring
-and own any autosave or recovery of unfinished work. Export and external storage
-contain committed history only; Concord has no draft persistence adapter or recovery
-format. See [the persistence decision](../../docs/adr/0019-keep-draft-persistence-with-consumers.md).
-A draft can batch several commands targeting different groups; each command still
-selects exactly one audience. Commit metadata is public and signed.
+const bob = await createIdentity();
+await doc.grantPermission(financial, bob.publicIdentity);
+const bobs = await openDocument(doc.export(), { model: notes, identity: bob });
+bobs.state; // { notes: { 1: "Plaintext", 2: "Invoice" } }
+bobs.permissions; // [{ id: financial, name: "financial", canDecrypt: true }]
+```
 
-All mutation is serialized per handle, with complete candidate verification/replay
-before atomic publication. Read-only and inspection handles reject writes. Empty or
-immediate-mode `commit()` returns `NO_DRAFT`. Group/membership operations require an
-immediate-mode handle: on a draft handle they return `DRAFT_PENDING` when work is
-staged, otherwise `HOST_CONFIGURATION`. There is no implicit mode switch.
-The standard profile rejects unknown system events with `UNSUPPORTED_SYSTEM_EVENT`.
-Inspection marks other recipients' decryptability as `unverified`.
+The permission ID is its native age `age1…` public encryption recipient. Its declaration
+is immutable; names are descriptive metadata and need not be unique. Creating a permission
+stores its declaration and a grant to its creator in one signed commit. The creator
+recovers the private key through the same grant mechanism as every other recipient.
 
-A command's optional `audience(input)` selects one group (default `document`) before
-its decision receives scoped facts. The model's `audience(event)` must return the
-same group for every emitted event and match signed envelopes during replay.
-A command cannot span audiences.
+A grant wraps that private key to one identity with Armour. Later grants unlock historical
+records. Any key holder can issue grants, without approval from a creator or another key
+holder. `grants` lists public `{ entry, permission, to }` metadata; a grant's presence does
+not prove its addressee recovered a working key. `canDecrypt` describes this handle only.
+All declared permissions and accepted grant records remain inspectable without keys.
 
-Models requiring all events remain locked when any event is unavailable. Opt into
-readable views with `reduceLocked(state, { audience, epoch }, facts)`. Ready states
-and `replay()` results both carry `coverage: "complete" | "readable"` and
-`lockedEntries`; `replay()` returns `{ projection, coverage, lockedEntries }`.
-Inspection exposes ordered readable/locked `entries` and public `audiences` after
-the complete system pass, including when subsequent model replay fails. Scoped
-coverage does not validate hidden application semantics.
+Keys can be copied, retained and shared outside Concord. Grants are append-only and cannot
+revoke previous disclosure. To change who reads future records, create another permission
+and grant its key to the intended identities. Old keys continue to decrypt old records.
 
-Protocol and semantic failures are separate. Invalid, locked, incompatible and stale
-imports remain exportable inspection evidence. Projection is derived; storage is not
-trust. Ready exports are canonical; inspection exports retain original bytes.
+Public recipients can encrypt without a private key. Concord's local `stage` convenience
+requires the selected permission's key so this handle can validate and replay its own
+commit. This is a local validation constraint, not a membership rule or cryptographic
+writing restriction. Other permissions may remain unreadable. Models receive the verified
+author regardless of which permission protects a batch.
 
-The [protocol](../../docs/concord/alpha-protocol.md),
-[standard profile](../../docs/concord/standard-profile.md) and
-[conformance contract](../../docs/concord/conformance.md) define the current wire,
-authority, encryption and acceptance behavior. Git retains previous implementations.
+## Encrypt the whole document externally
+
+```ts
+import { encrypt, decrypt } from "@ternent/armour";
+
+const encryptedFile = await encrypt(doc.export(), [alice.publicIdentity]);
+const restored = await openDocument(await decrypt(encryptedFile, alice), {
+  model: notes,
+  identity: alice,
+});
+```
+
+Private storage, authenticated transport, an outer Armour envelope and selective record
+encryption compose independently. Decrypting an outer envelope does not grant inner keys
+or application authorization. Armour also supports a passphrase envelope.
+
+## Document interface
+
+| Member                                  | Meaning                                                                                      |
+| --------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `stage(event, { permission? })`         | Validate and stage one event; omitted permission means plaintext                             |
+| `commit()` / `discard()`                | Sign the staged batch / drop it                                                              |
+| `state`                                 | Immutable committed state reconstructed from this reader's accepted, readable history        |
+| `draft`                                 | Immutable `{ permission, events, state }` preview, or `null`; plaintext permission is `null` |
+| `createPermission(name)`                | Commit a declaration and creator grant; return the native age recipient                      |
+| `grantPermission(permission, identity)` | Commit a grant of an already held key to a public identity                                   |
+| `permissions`                           | Detached list of immutable `{ id, name, canDecrypt }` records                                |
+| `grants`                                | Detached list of immutable `{ entry, permission, to }` records                               |
+| `unreadable`                            | Count of encrypted application batch records this reader has no key for                      |
+| `rejected`                              | Detached list of immutable `{ commit, message }` evidence, relative to this reader           |
+| `head`, `export()`                      | Current head commit ID and canonical Ledger bytes                                            |
+
+A staged batch is plaintext or uses one permission. Every encrypted `stage` call supplies
+that permission explicitly. Switching scope requires committing or discarding first.
+Permission creation and grants commit immediately and require an empty draft. Application
+events always use `stage` then `commit`; unfinished draft recovery belongs to the consumer.
+
+While an asynchronous write runs, competing mutations reject, including `stage` and
+`discard`. Reads keep the previous committed state and draft. Local adoption is atomic:
+signing, encryption or replay failure preserves history, state, capabilities and drafts
+for retry. Errors are ordinary `Error`s. A locally created permission is not adopted if
+its creator grant cannot be recovered. No mutation queue is maintained.
+
+## Partial replay and application validity
+
+An unreadable batch is not invalid or empty. Its events do not reach the reducer. A
+readable batch applies all its events atomically: a throwing reducer or invalid output
+rejects the entire batch and leaves the previous state; later readable batches continue.
+
+State can be incomplete. Readers with different keys can have different states and
+rejection lists. For example, a delete may succeed for a reader who saw an encrypted row
+and fail for a reader who never saw its creation. A later grant can change that outcome
+when the same signed entries are replayed. Agreement requires equivalent readable histories
+and equivalent deterministic models; arbitrary dependencies across hidden records have no
+global consistency guarantee.
+
+Prefer independently protected rows, self-contained upserts and deliberate handling of
+unknown rows or references. A reducer should throw when it lacks facts required to validate
+an event. Local staging validates against this handle's readable state, not hidden history;
+applications requiring complete state can check `unreadable` before authoring. Zero unreadable
+records means no encountered encrypted batch lacked a key, not that every declared
+permission is available or that all signed events were accepted.
+
+## Model and JSON contract
+
+Model ID, positive safe-integer version, `initial` and `reduce` are captured at create/open.
+Model identity must match genesis. Every event batch carries its author's configured
+version, passed as reducer context. Older versions remain allowed; there is no version
+ratchet. Opening refuses an unsupported readable version. Any signer can append such a
+batch and make older applications refuse that copy. Ledger remains independently usable
+for inspection. An encrypted version is unknown without its key.
+
+`initial` and `reduce` must be synchronous, pure and deterministic, including their handling
+of older events. Capturing functions does not freeze changing closures or sandbox application
+code. Reducers receive immutable state and events and a frozen `{ author, version }` context.
+
+Event data, initial state and reducer results use the same Ledger JSON semantics:
+well-formed Unicode strings and object keys, safe integers excluding negative zero, null,
+booleans, dense arrays and plain objects. Fractions, undefined, functions, cycles and class
+instances reject. Event `type` is a well-formed string of 1–128 UTF-16 code units. Object
+key order matches Ledger; Unicode normalization is not performed. Inputs are captured before
+asynchronous work, new values are detached and immutable, and captured branches can be
+shared safely between successive states without recopying accumulated state.
+
+## What verification and the raw file reveal
+
+Ledger verifies signatures, canonical bytes, linkage and history integrity before opening.
+It does not establish identity claims, data truth, application authorization or freshness.
+A remembered head is needed to detect rollback or withholding. Claimed times are not trusted
+timestamps. Rejected signed records remain in history; deletion never erases disclosure.
+
+An unencrypted file reveals the model ID, permission names and native public recipients,
+grant target identity IDs, commit order and links, signer keys, claimed times, and ciphertext
+sizes. Plaintext batch events and versions are visible. Protected event types, values and
+versions require their key; the protecting permission remains visible. Grants encrypt native
+private keys. An outer Armour envelope protects these inner records while still exposing
+file size and external transport/storage metadata.
+
+This is cryptographic record confidentiality, not server-enforced row access control.
+Processing is in memory with Ledger's default 16 MiB limit. Capturing values, reducer calls,
+serialization and some cryptographic work can block browser rendering despite asynchronous
+methods. Consumers own workload sizing and execution placement. JavaScript key strings
+cannot be reliably zeroed. Copies have one head and are never silently merged; synchronization
+and conflict resolution belong to the consumer.
+
+License: ISC.

@@ -1,165 +1,84 @@
 # @ternent/concord
 
-> Build a bounded application around typed commands, signed history and encrypted groups.
+> A portable, verifiable application database: one state reconstructed from signed,
+> readable application history. Plaintext by default; optional record encryption uses
+> reusable permission keys and append-only grants. Consumers own storage, document access,
+> application authorization, publication, synchronization and presentation.
 
-Stable interface: `npm install @ternent/concord@0.3.0 @ternent/armour@0.3.0`.
-[Public README](https://github.com/ternent/core/blob/main/packages/concord/README.md).
-Root declarations: `dist/index.d.ts` and its referenced model/protocol types.
-Specialist exports: `/system`, `/protocol`, `/testing`.
-
-## Define a model and author a document
+Exports: `createDocument`, `openDocument`, `defineModel`. Types: `Document`, `Model`,
+`Event`, `Json`, `ReduceContext`, `PermissionId`, `Permission`, `Grant`, `Rejection`.
+Declarations: `dist/index.d.ts`. [README](README.md) covers the interface and three uses;
+[SPEC](SPEC.md) defines closed records, discovery, replay and local atomicity.
 
 ```ts
-import {
-  defineModel,
-  createDocument,
-  openDocument,
-  type Result,
-  type ModelIssue,
-} from "@ternent/concord";
-import { createStandardSystemProfile } from "@ternent/concord/system";
-import { generateIdentity } from "@ternent/armour";
+import { createIdentity } from "@ternent/identity";
+import { createDocument, defineModel, openDocument } from "@ternent/concord";
+import { encrypt, decrypt } from "@ternent/armour";
 
-type State = { value: string };
-type Commands = { set: { value: string } };
-type Event = { type: "value.set"; version: 1; data: { value: string } };
-function ok<T>(value: T): Result<T, ModelIssue> {
-  return { ok: true, value };
-}
-const invalid = (): Result<never, ModelIssue> => ({
-  ok: false,
-  error: { code: "VALUE_INVALID", message: "Expected a string value" },
-});
-function validate(input: unknown): Result<Commands["set"], ModelIssue> {
-  if (
-    !input ||
-    typeof input !== "object" ||
-    Array.isArray(input) ||
-    !("value" in input) ||
-    typeof input.value !== "string"
-  )
-    return invalid();
-  return ok({ value: input.value });
-}
-const model = defineModel<State, Commands, Event>({
-  ref: { id: "example.value", version: 1 },
-  initial: () => ({ value: "" }),
-  commands: {
-    set: { validate, decide: (input) => ok([{ type: "value.set", version: 1, data: input }]) },
+const counter = defineModel<{ count: number }>({
+  id: "counter", version: 1,
+  initial: () => ({ count: 0 }),
+  reduce(state, event) {
+    if (event.type !== "increment" || event.data !== null) throw new Error("Unknown event");
+    return { count: state.count + 1 };
   },
-  validateEvent(input) {
-    if (
-      !input ||
-      typeof input !== "object" ||
-      Array.isArray(input) ||
-      !("type" in input) ||
-      input.type !== "value.set" ||
-      !("version" in input) ||
-      input.version !== 1 ||
-      !("data" in input)
-    )
-      return invalid();
-    const data = validate(input.data);
-    return data.ok ? ok({ type: "value.set", version: 1, data: data.value }) : data;
-  },
-  requirements: () => ["write"],
-  reduce: (_state, event) => ok({ value: event.data.value }),
 });
-const identityResult = await generateIdentity();
-if (!identityResult.ok) throw new Error(identityResult.error.code);
-const identity = identityResult.value;
-const system = createStandardSystemProfile();
-const created = await createDocument({ model, system, identity });
-if (!created.ok) throw new Error(created.error.code);
-const document = created.value;
-const written = await document.dispatch("set", { value: "hello" });
-if (!written.ok) throw new Error(written.error.code);
-const bytes = document.export();
-const reopened = await openDocument({ bytes, model, system, signer: identity });
-const state = reopened.state();
-if (state.status !== "ready") throw new Error(reopened.inspect().findings[0]?.code);
-console.log(state.projection.value);
+const alice = await createIdentity();
+const doc = await createDocument({ model: counter, identity: alice });
+doc.stage({ type: "increment", data: null });
+await doc.commit();
+const financial = await doc.createPermission("financial");
+doc.stage({ type: "increment", data: null }, { permission: financial });
+await doc.commit();
+const bob = await createIdentity();
+await doc.grantPermission(financial, bob.publicIdentity);
+const bobs = await openDocument(doc.export(), { model: counter, identity: bob });
+bobs.state; // { count: 2 }
+const envelope = await encrypt(doc.export(), [alice.publicIdentity]);
+const restored = await openDocument(await decrypt(envelope, alice), { model: counter, identity: alice });
 ```
 
-The host owns the identity and chooses trusted model/system implementations. Persisting
-committed document bytes does not persist the identity capability. Reopen needs those
-implementations and the reader's keys to reconstruct private application state.
-
-## Model contract
-
-One document declares one stable model id/version. Commands validate unknown input,
-then decide events against the current projection (or draft preview). validateEvent
-checks recorded events during replay; reduce is pure and returns new JSON state.
-requirements declares needed capabilities and is checked during authoring and replay.
-Time, randomness and external reads belong in authored input, never reducers. Values
-must be portable JSON with safe integers, valid Unicode and no undefined or hooks.
-There is no in-place model upgrade or automatic plugin loading.
-
-## Handle lifecycle and errors
-
-createDocument returns Result<DocumentHandle>; openDocument returns a handle, including
-read-only inspection handles for invalid, incompatible, locked or stale input.
-state is either ready (projection, head, documentId, canWrite, coverage, lockedEntries)
-or inspection (reason). Always narrow status before rendering a projection. inspect
-exposes verification, system/application status, findings, requirements and evidence.
-verify returns an integrity report; it does not certify freshness or model validity.
-replay returns Result<{ projection, coverage, lockedEntries }>.
-Dispatch, commit and discardDraft return structured Results. Treat thrown host or
-transport failures separately. export returns Uint8Array committed bytes; inspection
-exports preserve original evidence. Default dispatch immediately signs a local commit.
-Publication to storage is a separate host operation.
-
-## Drafts
-
-Pass mode draft to create/open. dispatch stages command intents in memory; draft()
-returns baseHead, entryCount and preview. state/inspect/export/verify/replay continue
-to describe committed history. commit({ message: "..." }) signs the staged group;
-discardDraft drops it. Empty or immediate-mode commit fails NO_DRAFT. Genesis always
-commits immediately. Drafts are not exported or recovered by the library. The host
-owns autosave, command retention and recovery. Commit messages are public metadata.
-
-## Members, groups and readable replay
-
-Import createGroup, setMember, removeMember and createStandardSystemProfile from
-`@ternent/concord/system`. Genesis signer initially owns the default document group.
-Capabilities are read/write/grant/administer. System changes require an immediate-mode
-handle; draft mode does not implicitly switch modes. A default-group writer can
-createGroup(handle), receiving an AudienceId. Additional groups have independent
-memberships; document ownership does not grant their keys or administration.
-
-setMember(handle, { audience, identity: publicIdentity, capabilities: ["read", "write"] })
-admits or changes a member. Omitting audience selects document. Admission/readmission
-grants that group's history. removeMember(handle, { audience, identityId }) rotates
-future group encryption; historical keys/plaintext remain readable. Recipients' actual
-decryptability cannot be certified by another reader. Do not implement these operations
-with UI filters or by editing serialized history.
-
-A command's audience(input) selects exactly one group (default document) before its
-decision gets group-scoped facts. model.audience(event) must agree with every emitted
-event and its signed envelope. A command cannot span groups; a draft can group several
-commands that target different groups.
-
-Without reduceLocked, missing private events prevent trusted application replay.
-Opt into readable coverage with reduceLocked(state, { audience, epoch }, facts).
-Never invent hidden event contents. A ready readable projection has incomplete
-coverage; lockedEntries counts events, not distinct domain objects. Invalid reachable
-signed history blocks trusted state even for groups the reader cannot decrypt.
-
-## Storage, conflict retry and freshness
-
-export bytes for storage. `/testing` exports ArtifactStore/ExpectedHeadArtifactStore
-and copied-buffer in-memory reference stores, including createMemoryExpectedHeadStore.
-They are reference implementations, not a network sync provider. Production adapters
-must implement atomic expected-head writes using provider transactions or conditions.
-
-Keep a remembered remote head and the intended commands until publication succeeds.
-On an explicit HEAD_CONFLICT, retain local and remote bytes, inspect/compare snapshots,
-open the accepted remote snapshot and reissue the intent under current authority.
-Reissue creates new signed events and can fail validation or permission checks. Retain
-local work if it fails. Do not blindly retry an uncertain transport outcome or infer
-commands from encrypted event history. Runtime mutations do not publish or retry.
-
-openDocument({ bytes, model, system, signer, anchor: rememberedSnapshotBytes }) detects
-older/divergent snapshots relative to that verified anchor. Without it, valid integrity
-reports freshness unanchored. Storage latest-head discovery belongs to the adapter/host.
-There are no merge, fetch, push, pull or checkpoint methods in the runtime.
+- `state` is a value, not a scoped query. A permission selects encryption, not another
+  model or application state. Its ID is its immutable native age public recipient.
+  Names are metadata and may repeat. Plaintext does not imply public distribution.
+- `createPermission(name)` commits its declaration and initial creator grant together.
+  Creator and other recipients recover keys through the same grant mechanism. Local
+  creation fails without adoption if its creator grant cannot recover the key.
+- Any holder can `grantPermission(permission, publicIdentity)`. Grants disclose reusable
+  secrets and cannot revoke historical access. A new permission changes future access.
+- `permissions` exposes `{ id, name, canDecrypt }`; `grants` exposes `{ entry, permission,
+  to }` for all accepted declarations/grants, not only this identity's. Grant presence
+  does not prove its addressee holds a working key. `canDecrypt` describes this handle.
+- Local encrypted staging requires the selected key for validation and replay. Other
+  records may be unreadable. This is not membership or writing authority; the reducer
+  receives the verified `{ author, version }` and owns application authoring rules.
+- `unreadable` counts encrypted batch records lacking a key. Such batches are neither
+  invalid nor empty. `rejected` is `{ commit, message }[]` relative to this reader's
+  available history and model. A readable failing batch changes no state, and replay
+  continues. A later grant can change earlier application outcomes on replay.
+- Models must handle dependencies on hidden rows deliberately. Prefer independent rows
+  and self-contained events; unknown updates/deletes/references can reject. Agreement
+  requires equivalent readable histories and deterministic models, not arbitrary reducers
+  over different keys. Applications can require `unreadable === 0` before authoring.
+- A batch is plaintext or one permission. Every encrypted `stage` supplies it explicitly;
+  omission means plaintext. `commit` and `discard` finish/drop the draft. Permission/key
+  operations commit immediately and require an empty draft. No unfinished draft is stored.
+- Model fields and identity callbacks are captured before asynchronous work. State, events,
+  drafts and records are immutable or detached; safe captured branches are shared. JSON
+  means safe integers excluding -0, well-formed Unicode strings/keys, null, booleans,
+  dense arrays and plain objects. Fractions, undefined, cycles and class instances reject.
+- Model ID must match genesis. Each batch records its authoring version. Reducers handle
+  historical versions. An unsupported readable version refuses opening; there is no
+  version ratchet or upgrade authority. Hidden versions are unknown. Ledger can inspect
+  those bytes independently. Model functions must remain synchronous, pure and deterministic.
+- While a write runs, all competing mutations reject and reads remain available. Failed
+  encryption, signing or replay preserves history, state, capability views and draft.
+  Local writes extend verified Ledger history without re-verifying old commits. New
+  historical keys require application replay before adoption, using the verified history.
+- Raw bytes expose permission names/recipients, grant target IDs, model ID, signers, claimed
+  times, links, plaintext events/versions and ciphertext sizes. Protected values/types/
+  versions need decryption. Signatures prove authorship and integrity, not application
+  authority or freshness. Outer Armour encryption protects the complete inner document.
+- Processing is in memory under Ledger's default 16 MiB limit. Async methods can block
+  rendering. Consumers own execution placement and workload sizes. Copies have one head;
+  synchronization, conflict resolution and rollback anchors belong to the consumer.

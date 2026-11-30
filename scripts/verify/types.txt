@@ -1,0 +1,43 @@
+import { createIdentity, type PublicIdentity } from "@ternent/identity";
+import { createSealHash, createSealProof, type SealProof } from "@ternent/seal";
+import { encrypt } from "@ternent/armour";
+import { createLedger, type History } from "@ternent/ledger";
+import { createDocument, defineModel, type PermissionId } from "@ternent/concord";
+
+const alice = await createIdentity();
+const publicIdentity: PublicIdentity = alice.publicIdentity;
+const proof: SealProof = await createSealProof({
+  signer: alice,
+  subject: { hash: await createSealHash(new Uint8Array()) },
+});
+// @ts-expect-error a subject hash has the sha256: prefix.
+await createSealProof({ signer: alice, subject: { hash: "abc" } });
+await encrypt(new Uint8Array(), [publicIdentity, "age1..."]);
+// @ts-expect-error Armour takes bytes, not text.
+await encrypt("text", [publicIdentity]);
+const history: History = await createLedger({ signer: alice });
+
+type Counter = { count: number };
+const counter = defineModel<Counter>({
+  id: "counter",
+  version: 1,
+  initial: () => ({ count: 0 }),
+  reduce: (state) => ({ count: state.count + 1 }),
+});
+const doc = await createDocument({ model: counter, identity: alice });
+const count: number = doc.state.count;
+const permission: PermissionId = await doc.createPermission("financial");
+doc.stage({ type: "increment", data: null }, { permission });
+const preview: number | undefined = doc.draft?.state.count;
+const available: boolean = doc.permissions[0].canDecrypt;
+const target: string = doc.grants[0].to;
+// @ts-expect-error state keeps the model's type.
+const wrong: string = doc.state.count;
+// @ts-expect-error a display name is not a native age permission identifier.
+doc.stage({ type: "increment", data: null }, { permission: "financial" });
+// @ts-expect-error application state is one value, not a scoped query.
+doc.state(permission);
+// @ts-expect-error membership operations are not part of the document.
+await doc.setMember(publicIdentity, { role: "admin" });
+
+export { count, history, proof, wrong, preview, available, target };

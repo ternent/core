@@ -53,9 +53,9 @@ Keep these responsibilities distinct:
 - Armour: age encryption for identities, native group keys and passphrases.
 - Ledger: signed history, canonical bytes, commit and entry IDs, staging, verification
   and comparison.
-- Concord: groups, membership, key epochs, authority and per-group replay of an
-  application's events, built on the other four.
-- Applications: models, storage, sync, group names and UI.
+- Concord: one application state from readable signed events, optional record encryption,
+  reusable permission keys and append-only grants, built on the other four.
+- Applications: models, application authoring rules, document access, storage, sync and UI.
 
 Do not put application policy into Concord, or duplicate the owning layer's
 cryptography and verification in a consumer.
@@ -68,14 +68,24 @@ cryptography and verification in a consumer.
   memory, and applications own any draft recovery. Storage publication is separate.
 - Commit IDs and signatures bind the canonical commit body, its parent and its entries.
 - History that fails Ledger verification does not open.
-- A group's state uses only that group's events, so its members who hold its keys agree on
-  it whatever else they can read. Admins are trusted to distribute keys honestly. The one rule that reads beyond a group: no two epochs, in any group, may
-  share a recipient, which anyone can check from public records. Enforce only rules the
-  affected readers can verify.
-- Authority is checked before the model's `reduce`. A signed commit that fails either is
-  kept as evidence and changes nothing.
-- A key gains authority only through an accepted membership record.
-- Adding a member reveals the group's whole history; removal protects only future events.
+- One application state is reconstructed from each reader's accepted, readable history.
+  Agreement requires equivalent readable histories and deterministic models; hidden
+  dependencies can change states and rejections.
+- Permissions are reusable native age keys, identified by their public recipients.
+  Declarations cannot redefine a recipient; descriptive names need not be unique.
+  Grants disclose private keys and cannot revoke previous disclosure. Future access
+  changes use a new permission.
+- Key possession establishes decryption capability, not application writing authority.
+  The model receives the verified author and historical batch version and owns its rules.
+- Discover historical grants before application replay. A recovered private key must
+  derive the declared recipient; bad candidates cannot replace a valid key.
+- A draft contains plaintext or one permission. Local encrypted staging requires its
+  key for validation and replay, not as a membership restriction. Competing mutations
+  reject during asynchronous writes; failed local adoption preserves the draft and state.
+- A failing readable batch stays as evidence and changes no application state. Rejections
+  are relative to the reader's available history and model. Unreadable is not invalid
+  or empty. Unsupported readable model versions refuse opening; Ledger can still inspect
+  the bytes independently.
 - Copies have one head and are compared, never silently merged.
 - Integrity does not establish freshness. Detect rollback or withholding only against a
   remembered head.

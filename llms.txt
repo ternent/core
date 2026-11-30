@@ -1,12 +1,13 @@
 # Ternent libraries
 
-> TypeScript ESM libraries for portable signed history, encrypted application documents,
-> identity capabilities and standalone proofs. This is the consumer entry point for agents.
+> TypeScript ESM libraries for portable signed history, plaintext application databases
+> with optional record encryption, identities and standalone proofs. This is the
+> consumer entry point for agents.
 
 ## Choose the interface
 
-- [Concord](packages/concord/llms.txt): build an application whose data is a shared, signed document with private groups.
-- [Ledger](packages/ledger/llms.txt): a signed, append-only history of JSON entries, verified on open, without Concord's application or permission rules.
+- [Concord](packages/concord/llms.txt): a portable, verifiable application database; plaintext by default, with optional record encryption. Applications control access to the document itself.
+- [Ledger](packages/ledger/llms.txt): a signed, append-only history of JSON entries, verified on open, without Concord's application replay or encryption-key distribution.
 - [Identity](packages/identity/llms.txt): create, back up, restore or recover one identity; sign and verify bytes.
 - [Armour](packages/armour/llms.txt): encrypt and decrypt bytes with age for identities, groups and passphrases.
 - [Seal](packages/seal/llms.txt): sign and verify a detached proof over any bytes' hash.
@@ -47,5 +48,5 @@ events again.
 
 ## Further reading
 
-- [Vocabulary](CONTEXT.md): history, commit, document, model, event, group and role definitions.
+- [Vocabulary](CONTEXT.md): history, commit, document, model, event, permission and grant definitions.
 - [Contributor instructions](AGENTS.md): repository maintenance rather than application usage.

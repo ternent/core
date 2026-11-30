@@ -1,118 +1,186 @@
 # @ternent/concord
 
-[Agent interface guide](llms.txt): public imports, examples and contracts.
+[Agent interface guide](llms.txt) · [Stored format and replay contract](SPEC.md)
 
-Shared, signed, partly private documents built from your application's events. You
-define a model; Concord gives you a document that several people can write to, with
-private groups inside it, that anyone holding the file can verify.
+A portable, verifiable application database reconstructed from signed Ledger history.
+There is one model and one application state per reader. Plaintext is the default;
+permissions optionally encrypt records and grants distribute their reusable keys.
+
+A permission is a cryptographic capability, not an application role. Signatures establish
+authorship; the application's reducer decides domain validity and authoring policy.
+Storage, access to the document, publication, synchronization and presentation belong to
+the consumer. Plaintext does not imply public distribution.
+
+## A plaintext application database
 
 ```ts
 import { createIdentity } from "@ternent/identity";
 import { createDocument, defineModel, openDocument } from "@ternent/concord";
 
-const notes = defineModel({
+type Notes = { notes: { [id: string]: string } };
+const notes = defineModel<Notes>({
   id: "notes",
   version: 1,
   initial: () => ({ notes: {} }),
   reduce(state, event, { author, version }) {
-    if (event.type === "note.put")
-      return { notes: { ...state.notes, [event.data.id]: event.data.title } };
-    throw new Error(`Unknown event ${event.type}`);
+    // The application can check the verified author and historical event version here.
+    const data = event.data as { id?: string; title?: string } | null;
+    if (event.type !== "note.put" || typeof data?.id !== "string" || typeof data.title !== "string")
+      throw new Error("Invalid note");
+    return { notes: { ...state.notes, [data.id]: data.title } };
   },
 });
 
-const [alice, bob] = [await createIdentity(), await createIdentity()];
+const alice = await createIdentity();
 const doc = await createDocument({ model: notes, identity: alice });
-doc.stage({ type: "note.put", data: { id: "1", title: "Hello" } });
+doc.stage({ type: "note.put", data: { id: "1", title: "Plaintext" } });
 await doc.commit();
-
-const team = await doc.createGroup();
-await doc.setMember(bob.publicIdentity, { group: team, role: "member" });
-const bobs = await openDocument(doc.export(), { model: notes, identity: bob });
-bobs.state(team);
+const reopened = await openDocument(doc.export(), { model: notes, identity: alice });
+reopened.state; // { notes: { 1: "Plaintext" } }
 ```
 
-## Model
+No permission configuration is needed. Another identity can open the same bytes and
+write plaintext when the model accepts its events. A valid signature alone does not
+establish application authorization.
 
-A model is an `id`, a `version`, `initial()` and `reduce(state, event, { author, version })`.
-`reduce` is synchronous and pure. It receives frozen state and returns the next state;
-throwing rejects the event. An event is `{ type, data }` with JSON `data`.
+## Selectively encrypt records
 
-Each group's creation records its model ID and version, and each commit records the model
-version it was written with. Only an admin's commit can raise the group's version, so a
-member can't lock others out by claiming a version no app has. A newer model must replay
-older events exactly; `version` lets `reduce` branch. `state` throws for a group with a
-different model or a newer version than yours.
+```ts
+const financial = await doc.createPermission("financial");
+doc.stage({ type: "note.put", data: { id: "2", title: "Invoice" } }, { permission: financial });
+await doc.commit();
 
-## Document
+const bob = await createIdentity();
+await doc.grantPermission(financial, bob.publicIdentity);
+const bobs = await openDocument(doc.export(), { model: notes, identity: bob });
+bobs.state; // { notes: { 1: "Plaintext", 2: "Invoice" } }
+bobs.permissions; // [{ id: financial, name: "financial", canDecrypt: true }]
+```
 
-| Member                                 | Meaning                                                                |
-| -------------------------------------- | ---------------------------------------------------------------------- |
-| `stage(event, { group? })`             | Adds an event to the draft after checking it with `reduce`             |
-| `commit()` / `discard()`               | Signs the draft as one commit / drops it                               |
-| `draft`                                | `{ group, events, state }` or `null`                                   |
-| `state(group?)`                        | A readable group's state; the default group when omitted               |
-| `groups`                               | Every group with its members and roles; membership is public           |
-| `rejected`                             | Commits with no effect, with `reason` `"authority"` or `"application"` |
-| `unreadable`                           | Accepted events entries in an epoch you hold no key for                |
-| `head`, `export()`                     | The head commit ID and the document bytes                              |
-| `createGroup()`                        | A new group with you as its admin                                      |
-| `setMember(identity, { group, role })` | Adds a member or changes a role; admins only                           |
-| `removeMember(identity, { group })`    | Removes a member and rotates the group key; admins only                |
+The permission ID is its native age `age1…` public encryption recipient. Its declaration
+is immutable; names are descriptive metadata and need not be unique. Creating a permission
+stores its declaration and a grant to its creator in one signed commit. The creator
+recovers the private key through the same grant mechanism as every other recipient.
 
-A draft belongs to one group. Group operations commit immediately and throw while a draft
-has events. Call `stage` then `commit` to write immediately. Errors are ordinary `Error`s.
+A grant wraps that private key to one identity with Armour. Later grants unlock historical
+records. Any key holder can issue grants, without approval from a creator or another key
+holder. `grants` lists public `{ entry, permission, to }` metadata; a grant's presence does
+not prove its addressee recovered a working key. `canDecrypt` describes this handle only.
+All declared permissions and accepted grant records remain inspectable without keys.
 
-## Groups
+Keys can be copied, retained and shared outside Concord. Grants are append-only and cannot
+revoke previous disclosure. To change who reads future records, create another permission
+and grant its key to the intended identities. Old keys continue to decrypt old records.
 
-Genesis creates the default group with its creator as admin. Anyone who can add to the
-file can create a group and becomes its only admin. Roles are `member` (read and write) and
-`admin` (also manages members); a group always keeps one admin.
+Public recipients can encrypt without a private key. Concord's local `stage` convenience
+requires the selected permission's key so this handle can validate and replay its own
+commit. This is a local validation constraint, not a membership rule or cryptographic
+writing restriction. Other permissions may remain unreadable. Models receive the verified
+author regardless of which permission protects a batch.
 
-Each group's state is built only from its own events, so every member of a group who holds
-its keys computes the same state whatever other groups they are in. A new member receives every past key and
-reads the whole history. Removing a member gives the group a new key for future events;
-they keep what they already had. Removal from the default group does not remove anyone from
-other groups.
+## Encrypt the whole document externally
 
-Membership records are public: each group's creation, members, roles and key epochs are
-signed entries anyone can read. Keys reach members in wraps, and a wrapped key is used only
-if it matches the epoch's public recipient, and no two epochs may share a recipient. A
-forged, malformed or relabelled key therefore never becomes a group's key. Any member can
-still hand a key to someone outside the group; Concord cannot stop that.
+```ts
+import { encrypt, decrypt } from "@ternent/armour";
 
-## What Concord guarantees
+const encryptedFile = await encrypt(doc.export(), [alice.publicIdentity]);
+const restored = await openDocument(await decrypt(encryptedFile, alice), {
+  model: notes,
+  identity: alice,
+});
+```
 
-- Anyone holding the file can verify its history is intact and signed by the keys it names.
-- Anyone holding the file can check that every accepted change was made by someone allowed
-  to make it.
-- Readers who hold a group's keys compute the same state for it.
+Private storage, authenticated transport, an outer Armour envelope and selective record
+encryption compose independently. Decrypting an outer envelope does not grant inner keys
+or application authorization. Armour also supports a passphrase envelope.
 
-**Trust model.** Concord protects against outsiders and ordinary members: they can't forge
-history, write to a group they aren't in, or read a group they were never given keys for.
-**Admins are trusted to distribute keys honestly.** An admin who leaves a member out of a
-key rotation leaves that member reading an older state; the member can't detect it from
-the file. Any member can also hand a key to someone outside the group.
+## Document interface
 
-A signed commit that breaks a group's rules stays in the history as evidence, changes
-nothing, and appears in `rejected`. A document whose history fails Ledger verification does
-not open.
+| Member                                  | Meaning                                                                                      |
+| --------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `stage(event, { permission? })`         | Validate and stage one event; omitted permission means plaintext                             |
+| `commit()` / `discard()`                | Sign the staged batch / drop it                                                              |
+| `state`                                 | Immutable committed state reconstructed from this reader's accepted, readable history        |
+| `draft`                                 | Immutable `{ permission, events, state }` preview, or `null`; plaintext permission is `null` |
+| `createPermission(name)`                | Commit a declaration and creator grant; return the native age recipient                      |
+| `grantPermission(permission, identity)` | Commit a grant of an already held key to a public identity                                   |
+| `permissions`                           | Detached list of immutable `{ id, name, canDecrypt }` records                                |
+| `grants`                                | Detached list of immutable `{ entry, permission, to }` records                               |
+| `unreadable`                            | Count of encrypted application batch records this reader has no key for                      |
+| `rejected`                              | Detached list of immutable `{ commit, message }` evidence, relative to this reader           |
+| `head`, `export()`                      | Current head commit ID and canonical Ledger bytes                                            |
 
-## What the raw file can reveal
+A staged batch is plaintext or uses one permission. Every encrypted `stage` call supplies
+that permission explicitly. Switching scope requires committing or discarding first.
+Permission creation and grants commit immediately and require an empty draft. Application
+events always use `stage` then `commit`; unfinished draft recovery belongs to the consumer.
 
-Without keys, someone holding the file can see every commit's signer key and claimed time,
-every group with its model ID, members and roles, every addition, role change and removal,
-each epoch's public key and who was sent which keys, and which group and epoch each events
-entry belongs to, with its size. Event types and event data are encrypted.
+While an asynchronous write runs, competing mutations reject, including `stage` and
+`discard`. Reads keep the previous committed state and draft. Local adoption is atomic:
+signing, encryption or replay failure preserves history, state, capabilities and drafts
+for retry. Errors are ordinary `Error`s. A locally created permission is not adopted if
+its creator grant cannot be recovered. No mutation queue is maintained.
 
-## Diverged copies
+## Partial replay and application validity
 
-Two copies that both moved on from the same head have diverged; Concord never merges them.
-To carry your work across, open the other copy, stage your events again and commit. They are
-checked against that copy's current rules.
+An unreadable batch is not invalid or empty. Its events do not reach the reducer. A
+readable batch applies all its events atomically: a throwing reducer or invalid output
+rejects the entire batch and leaves the previous state; later readable batches continue.
 
-## Limits
+State can be incomplete. Readers with different keys can have different states and
+rejection lists. For example, a delete may succeed for a reader who saw an encrypted row
+and fail for a reader who never saw its creation. A later grant can change that outcome
+when the same signed entries are replayed. Agreement requires equivalent readable histories
+and equivalent deterministic models; arbitrary dependencies across hidden records have no
+global consistency guarantee.
 
-Storage, sync, group names and UI belong to the application.
+Prefer independently protected rows, self-contained upserts and deliberate handling of
+unknown rows or references. A reducer should throw when it lacks facts required to validate
+an event. Local staging validates against this handle's readable state, not hidden history;
+applications requiring complete state can check `unreadable` before authoring. Zero unreadable
+records means no encountered encrypted batch lacked a key, not that every declared
+permission is available or that all signed events were accepted.
+
+## Model and JSON contract
+
+Model ID, positive safe-integer version, `initial` and `reduce` are captured at create/open.
+Model identity must match genesis. Every event batch carries its author's configured
+version, passed as reducer context. Older versions remain allowed; there is no version
+ratchet. Opening refuses an unsupported readable version. Any signer can append such a
+batch and make older applications refuse that copy. Ledger remains independently usable
+for inspection. An encrypted version is unknown without its key.
+
+`initial` and `reduce` must be synchronous, pure and deterministic, including their handling
+of older events. Capturing functions does not freeze changing closures or sandbox application
+code. Reducers receive immutable state and events and a frozen `{ author, version }` context.
+
+Event data, initial state and reducer results use the same Ledger JSON semantics:
+well-formed Unicode strings and object keys, safe integers excluding negative zero, null,
+booleans, dense arrays and plain objects. Fractions, undefined, functions, cycles and class
+instances reject. Event `type` is a well-formed string of 1–128 UTF-16 code units. Object
+key order matches Ledger; Unicode normalization is not performed. Inputs are captured before
+asynchronous work, new values are detached and immutable, and captured branches can be
+shared safely between successive states without recopying accumulated state.
+
+## What verification and the raw file reveal
+
+Ledger verifies signatures, canonical bytes, linkage and history integrity before opening.
+It does not establish identity claims, data truth, application authorization or freshness.
+A remembered head is needed to detect rollback or withholding. Claimed times are not trusted
+timestamps. Rejected signed records remain in history; deletion never erases disclosure.
+
+An unencrypted file reveals the model ID, permission names and native public recipients,
+grant target identity IDs, commit order and links, signer keys, claimed times, and ciphertext
+sizes. Plaintext batch events and versions are visible. Protected event types, values and
+versions require their key; the protecting permission remains visible. Grants encrypt native
+private keys. An outer Armour envelope protects these inner records while still exposing
+file size and external transport/storage metadata.
+
+This is cryptographic record confidentiality, not server-enforced row access control.
+Processing is in memory with Ledger's default 16 MiB limit. Capturing values, reducer calls,
+serialization and some cryptographic work can block browser rendering despite asynchronous
+methods. Consumers own workload sizing and execution placement. JavaScript key strings
+cannot be reliably zeroed. Copies have one head and are never silently merged; synchronization
+and conflict resolution belong to the consumer.
 
 License: ISC.

@@ -2,7 +2,7 @@ import { createIdentity, type PublicIdentity } from "@ternent/identity";
 import { createSealHash, createSealProof, type SealProof } from "@ternent/seal";
 import { encrypt } from "@ternent/armour";
 import { createLedger, type History } from "@ternent/ledger";
-import { createDocument, defineModel, type GroupId } from "@ternent/concord";
+import { createDocument, defineModel, type PermissionId } from "@ternent/concord";
 
 const alice = await createIdentity();
 const publicIdentity: PublicIdentity = alice.publicIdentity;
@@ -25,12 +25,19 @@ const counter = defineModel<Counter>({
   reduce: (state) => ({ count: state.count + 1 }),
 });
 const doc = await createDocument({ model: counter, identity: alice });
-const count: number = doc.state().count;
-const group: GroupId = await doc.createGroup();
-doc.stage({ type: "increment", data: null }, { group });
+const count: number = doc.state.count;
+const permission: PermissionId = await doc.createPermission("financial");
+doc.stage({ type: "increment", data: null }, { permission });
+const preview: number | undefined = doc.draft?.state.count;
+const available: boolean = doc.permissions[0].canDecrypt;
+const target: string = doc.grants[0].to;
 // @ts-expect-error state keeps the model's type.
-const wrong: string = doc.state().count;
-// @ts-expect-error roles are member or admin.
-await doc.setMember(publicIdentity, { group, role: "owner" });
+const wrong: string = doc.state.count;
+// @ts-expect-error a display name is not a native age permission identifier.
+doc.stage({ type: "increment", data: null }, { permission: "financial" });
+// @ts-expect-error application state is one value, not a scoped query.
+doc.state(permission);
+// @ts-expect-error membership operations are not part of the document.
+await doc.setMember(publicIdentity, { role: "admin" });
 
-export { count, history, proof, wrong };
+export { count, history, proof, wrong, preview, available, target };

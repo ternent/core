@@ -53,25 +53,51 @@ const notes = defineModel({
 });
 const concordVector = JSON.parse(readFileSync("concord-vector.json", "utf8"));
 for (const [name, backup] of Object.entries(concordVector.identities)) {
-  const doc = await openDocument(bytes(concordVector.document), { model: notes, identity: await restoreIdentity(backup) });
-  const groups = Object.fromEntries(
-    doc.groups.map((g) => {
-      try {
-        return [g.default ? "default" : "team", doc.state(g.id)];
-      } catch {
-        return [g.default ? "default" : "team", null];
-      }
-    }),
-  );
-  assert.deepEqual({ groups, unreadable: doc.unreadable, rejected: doc.rejected.length }, concordVector.expected[name]);
+  const reader = await openDocument(bytes(concordVector.document), { model: notes, identity: await restoreIdentity(backup) });
+  assert.deepEqual({ state: reader.state, unreadable: reader.unreadable, rejected: reader.rejected, permissions: reader.permissions }, concordVector.expected[name]);
+  assert.equal(reader.head, concordVector.head);
+  assert.deepEqual(reader.grants, concordVector.grants);
+  assert.deepEqual(reader.export(), bytes(concordVector.document));
 }
 const doc = await createDocument({ model: notes, identity: alice });
-const team = await doc.createGroup();
-await doc.setMember(bob.publicIdentity, { group: team, role: "member" });
-doc.stage({ type: "note.put", data: { id: "1", title: "private" } }, { group: team });
+doc.stage({ type: "note.put", data: { id: "1", title: "public" } });
 await doc.commit();
+const financial = await doc.createPermission("records");
+const personal = await doc.createPermission("records");
+doc.stage({ type: "note.put", data: { id: "2", title: "financial" } }, { permission: financial });
+await doc.commit();
+doc.stage({ type: "note.put", data: { id: "3", title: "personal" } }, { permission: personal });
+await doc.commit();
+await doc.grantPermission(financial, bob.publicIdentity);
 const bobs = await openDocument(doc.export(), { model: notes, identity: bob });
-assert.deepEqual(bobs.state(team), { notes: { 1: "private" } });
-assert.throws(() => bobs.state());
+assert.deepEqual(bobs.state, { notes: { 1: "public", 2: "financial" } });
+assert.equal(bobs.unreadable, 1);
+assert.deepEqual(bobs.permissions, [
+  { id: financial, name: "records", canDecrypt: true },
+  { id: personal, name: "records", canDecrypt: false },
+]);
+const carol = await createIdentity();
+await bobs.grantPermission(financial, carol.publicIdentity);
+const carols = await openDocument(bobs.export(), { model: notes, identity: carol });
+assert.deepEqual(carols.state, bobs.state);
+assert.deepEqual(carols.grants, bobs.grants);
+assert.equal(Reflect.set(bobs.permissions[0], "name", "changed"), false);
+assert.equal(Reflect.set(bobs.grants[0], "to", "changed"), false);
+const snapshot = bobs.permissions;
+Reflect.set(snapshot, "length", 0);
+assert.equal(bobs.permissions.length, 2);
+const staged = { type: "note.put", data: { id: "4", title: "captured" } };
+bobs.stage(staged, { permission: financial });
+staged.data.title = "mutated";
+assert.equal(Reflect.set(bobs.draft.events[0].data, "title", "changed"), false);
+await bobs.commit();
+assert.equal((await openDocument(bobs.export(), { model: notes, identity: bob })).state.notes["4"], "captured");
+assert.throws(() => bobs.stage({ type: "note.put", data: { id: "fraction", title: 0.5 } }), /safe integer/);
+assert.throws(() => bobs.stage({ type: "note.put", data: { id: "blind", title: "denied" } }, { permission: personal }), /permission's key/);
+const encryptedDocument = await encrypt(bobs.export(), [alice.publicIdentity, bob.publicIdentity]);
+const unlocked = await openDocument(await decrypt(encryptedDocument, bob), { model: notes, identity: bob });
+assert.equal(unlocked.head, bobs.head);
+assert.deepEqual(unlocked.state, bobs.state);
+assert.equal(unlocked.unreadable, bobs.unreadable);
 
 console.log(`All five installed libraries and their saved vectors pass on ${process.version}`);

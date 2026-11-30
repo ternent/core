@@ -1,29 +1,37 @@
 import { readFileSync } from "node:fs";
-import { expect, test } from "vite-plus/test";
+import { expect, test, vi } from "vite-plus/test";
 import { base64urlnopad } from "@scure/base";
 import { decrypt, encrypt } from "@ternent/armour";
-import { createIdentity, restoreIdentity, type Identity } from "@ternent/identity";
-import { createWriter, openLedger, type JsonObject } from "@ternent/ledger";
+import {
+  createIdentity,
+  restoreIdentity,
+  type Identity,
+  type PublicIdentity,
+} from "@ternent/identity";
+import { createLedger, createWriter, openLedger, type JsonObject } from "@ternent/ledger";
 import { generateX25519Identity, identityToRecipient } from "age-encryption";
 import * as api from "../src/index.js";
 import {
   createDocument,
   defineModel,
   openDocument,
+  type Document,
   type Event,
-  type GroupId,
+  type Json,
+  type Model,
+  type PermissionId,
 } from "../src/index.js";
 
 type Notes = { notes: { [id: string]: string } };
-
 const notes = defineModel<Notes>({
   id: "notes",
   version: 1,
   initial: () => ({ notes: {} }),
   reduce(state, event) {
     const data = event.data as { id: string; title?: string };
-    if (event.type === "note.put") return { notes: { ...state.notes, [data.id]: data.title! } };
-    if (event.type === "note.remove") {
+    if (event.type === "note.put" && typeof data?.id === "string" && typeof data.title === "string")
+      return { notes: { ...state.notes, [data.id]: data.title } };
+    if (event.type === "note.remove" && typeof data?.id === "string") {
       if (!(data.id in state.notes)) throw new Error(`No note ${data.id}`);
       const { [data.id]: _removed, ...rest } = state.notes;
       return { notes: rest };
@@ -31,613 +39,727 @@ const notes = defineModel<Notes>({
     throw new Error(`Unknown event ${event.type}`);
   },
 });
-
 const put = (id: string, title: string): Event => ({ type: "note.put", data: { id, title } });
-const encoder = new TextEncoder();
-
+const bytes = (text: string) => new TextEncoder().encode(text);
 async function people() {
-  const [alice, bob, carol, mallory] = await Promise.all(
+  const [alice, bob, carol, dave] = await Promise.all(
     Array.from({ length: 4 }, () => createIdentity()),
   );
-  return { alice, bob, carol, mallory };
+  return { alice, bob, carol, dave };
 }
-
-// Builds a commit the public API would refuse, to test that replay rejects it.
-async function forge(bytes: Uint8Array, signer: Identity, payloads: JsonObject[]) {
-  const writer = createWriter(await openLedger(bytes), signer);
-  writer.append(payloads.map((payload) => ({ kind: "concord", payload })));
+async function forge(
+  document: Uint8Array,
+  signer: Identity,
+  payloads: JsonObject[],
+  kind = "concord",
+) {
+  const writer = createWriter(await openLedger(document), signer);
+  writer.append(payloads.map((payload) => ({ kind, payload })));
   return (await writer.commit()).export();
 }
-
-// The public API never exposes key material, so forging tests read the wraps sent to an
-// identity directly.
-async function keysOf(bytes: Uint8Array, identity: Identity, group: string) {
-  const keys: { [epoch: string]: string } = {};
-  for (const commit of (await openLedger(bytes)).commits) {
-    for (const { payload } of commit.entries) {
-      const wrap = payload as { op?: string; group?: string; to?: string; ciphertext?: string };
-      if (wrap.op !== "wrap" || wrap.group !== group || wrap.to !== identity.publicIdentity.id) {
-        continue;
-      }
-      const opened = await decrypt(base64urlnopad.decode(wrap.ciphertext!), identity);
-      Object.assign(keys, JSON.parse(new TextDecoder().decode(opened)).epochs);
-    }
-  }
-  return keys;
-}
-
-async function eventsEntry(group: string, epoch: number, list: Event[], recipients: string[]) {
-  const plaintext = encoder.encode(JSON.stringify({ events: list, version: 1 }));
-  const ciphertext = base64urlnopad.encode(await encrypt(plaintext, recipients));
-  return { op: "events", group, epoch, ciphertext };
-}
-
-async function wrapEntry(group: string, epochs: { [epoch: string]: string }, to: Identity) {
-  const ciphertext = await encrypt(encoder.encode(JSON.stringify({ epochs })), [to.publicIdentity]);
+async function wrapped(permission: PermissionId, secret: string, to: PublicIdentity) {
   return {
-    op: "wrap",
-    group,
-    to: to.publicIdentity.id,
-    ciphertext: base64urlnopad.encode(ciphertext),
+    op: "grant",
+    permission,
+    to: to.id,
+    ciphertext: base64urlnopad.encode(await encrypt(bytes(secret), [to])),
   };
 }
+async function encrypted(permission: PermissionId, events: Event[], version = 1) {
+  return {
+    op: "encrypted",
+    permission,
+    ciphertext: base64urlnopad.encode(
+      await encrypt(bytes(JSON.stringify({ version, events })), [permission]),
+    ),
+  };
+}
+async function secretOf(document: Uint8Array, identity: Identity, permission: PermissionId) {
+  for (const commit of (await openLedger(document)).commits) {
+    for (const entry of commit.entries) {
+      const record = entry.payload as {
+        op: string;
+        permission: string;
+        to: string;
+        ciphertext: string;
+      };
+      if (
+        record.op === "grant" &&
+        record.permission === permission &&
+        record.to === identity.publicIdentity.id
+      )
+        return new TextDecoder().decode(
+          await decrypt(base64urlnopad.decode(record.ciphertext), identity),
+        );
+    }
+  }
+  throw new Error("No grant");
+}
+async function agrees<S extends Json>(doc: Document<S>, model: Model<S>, identity: Identity) {
+  const reopened = await openDocument(doc.export(), { model, identity });
+  expect(reopened.state).toEqual(doc.state);
+  expect(reopened.head).toBe(doc.head);
+  expect(reopened.permissions).toEqual(doc.permissions);
+  expect(reopened.grants).toEqual(doc.grants);
+  expect(reopened.rejected).toEqual(doc.rejected);
+  expect(reopened.unreadable).toBe(doc.unreadable);
+  expect(reopened.export()).toEqual(doc.export());
+}
 
-test("the public interface is createDocument, defineModel and openDocument", () => {
+test("the public exports are createDocument, defineModel and openDocument", () => {
   expect(Object.keys(api).sort()).toEqual(["createDocument", "defineModel", "openDocument"]);
   expect(defineModel(notes)).toBe(notes);
 });
 
-test("the saved vector opens with the expected state for each identity", async () => {
+test("the saved format vector verifies and reconstructs each reader's single state", async () => {
   const vector = JSON.parse(readFileSync(new URL("vector.json", import.meta.url), "utf8"));
-  const bytes = encoder.encode(vector.document);
-  for (const [name, backup] of Object.entries(vector.identities as Record<string, string>)) {
-    const doc = await openDocument(bytes, {
-      model: notes,
-      identity: await restoreIdentity(backup),
-    });
-    const groups = Object.fromEntries(
-      doc.groups.map((g) => {
-        try {
-          return [g.default ? "default" : "team", doc.state(g.id)];
-        } catch {
-          return [g.default ? "default" : "team", null];
-        }
-      }),
-    );
-    expect({ groups, unreadable: doc.unreadable, rejected: doc.rejected.length }).toEqual(
-      vector.expected[name],
-    );
-    expect(doc.export()).toEqual(bytes);
+  for (const [name, backup] of Object.entries(vector.identities as { [name: string]: string })) {
+    const identity = await restoreIdentity(backup);
+    const doc = await openDocument(bytes(vector.document), { model: notes, identity });
+    expect({
+      state: doc.state,
+      unreadable: doc.unreadable,
+      rejected: doc.rejected,
+      permissions: doc.permissions,
+    }).toEqual(vector.expected[name]);
+    expect(doc.export()).toEqual(bytes(vector.document));
+    expect(doc.head).toBe(vector.head);
+    expect(doc.grants).toEqual(vector.grants);
+    expect((await openLedger(doc.export())).head).toBe(doc.head);
   }
 });
 
-test("stage, commit, export and reopen give the same state", async () => {
-  const { alice } = await people();
-  const doc = await createDocument({ model: notes, identity: alice });
-  expect(doc.state()).toEqual({ notes: {} });
-  doc.stage(put("1", "Hello"));
-  expect(doc.draft?.state).toEqual({ notes: { 1: "Hello" } });
-  expect(doc.state()).toEqual({ notes: {} });
-  await doc.commit();
-  expect(doc.draft).toBeNull();
-  const reopened = await openDocument(doc.export(), { model: notes, identity: alice });
-  expect(reopened.state()).toEqual({ notes: { 1: "Hello" } });
-  expect(reopened.head).toBe(doc.head);
-  expect(reopened.rejected).toEqual([]);
-  expect(reopened.unreadable).toBe(0);
-  const ledger = await openLedger(doc.export());
-  expect(ledger.commits.flatMap((commit) => commit.entries.map((entry) => entry.kind))).toEqual(
-    Array(3).fill("concord"),
-  );
-});
-
-test("a new member reads the group's whole history, and nothing outside it", async () => {
+test("plaintext needs no permissions and any identity can author when the model accepts", async () => {
   const { alice, bob } = await people();
   const doc = await createDocument({ model: notes, identity: alice });
-  const team = await doc.createGroup();
-  doc.stage(put("1", "first"), { group: team });
-  await doc.commit();
-  doc.stage(put("2", "second"), { group: team });
-  await doc.commit();
-  await doc.setMember(bob.publicIdentity, { group: team, role: "member" });
-
-  doc.stage(put("3", "default only"));
+  expect(doc.permissions).toEqual([]);
+  expect(doc.grants).toEqual([]);
+  expect(doc.state).toEqual({ notes: {} });
+  doc.stage(put("1", "Alice"));
+  expect(doc.draft?.state).toEqual({ notes: { 1: "Alice" } });
+  expect(doc.state).toEqual({ notes: {} });
   await doc.commit();
   const bobs = await openDocument(doc.export(), { model: notes, identity: bob });
-  expect(bobs.state(team)).toEqual({ notes: { 1: "first", 2: "second" } });
-  const bobsTeam = bobs.groups.find((group) => group.id === team);
-  expect(bobsTeam?.members.map((member) => member.role).sort()).toEqual(["admin", "member"]);
-  expect(() => bobs.state()).toThrow(/cannot read/);
-  expect(bobs.unreadable).toBeGreaterThan(0);
+  bobs.stage(put("2", "Bob"));
+  await bobs.commit();
+  expect(bobs.state).toEqual({ notes: { 1: "Alice", 2: "Bob" } });
+  const ledger = await openLedger(bobs.export());
+  expect(ledger.commits.at(-1)?.proof.signer).toEqual(bob.publicIdentity);
+  expect(ledger.commits[0].entries[0].payload).toEqual({
+    op: "document",
+    format: 1,
+    model: "notes",
+  });
+  await agrees(bobs, notes, bob);
 });
 
-test("removal rotates the key: the removed member reads nothing new and sees the removal", async () => {
+test("the model, rather than a grant, determines application authoring authority", async () => {
   const { alice, bob } = await people();
-  const doc = await createDocument({ model: notes, identity: alice });
-  const team = await doc.createGroup();
-  await doc.setMember(bob.publicIdentity, { group: team, role: "member" });
-  doc.stage(put("1", "before"), { group: team });
-  await doc.commit();
-  await doc.removeMember(bob.publicIdentity, { group: team });
-  doc.stage(put("2", "after"), { group: team });
-  await doc.commit();
-
-  const bobs = await openDocument(doc.export(), { model: notes, identity: bob });
-  expect(bobs.state(team)).toEqual({ notes: { 1: "before" } });
-  expect(doc.groups.find((group) => group.id === team)?.members).toHaveLength(1);
-
-  // Membership is public, so Bob's own copy shows his removal and refuses his writes.
-  expect(bobs.groups.find((group) => group.id === team)?.members).toHaveLength(1);
-  expect(() => bobs.stage(put("3", "from bob"), { group: team })).toThrow(/Only members/);
+  const model: Model<Notes> = {
+    ...notes,
+    reduce(state, event, context) {
+      if (context.author.id !== alice.publicIdentity.id)
+        throw new Error("Application writer required");
+      return notes.reduce(state, event, context);
+    },
+  };
+  const doc = await createDocument({ model, identity: alice });
+  const permission = await doc.createPermission("financial");
+  await doc.grantPermission(permission, bob.publicIdentity);
+  const bobs = await openDocument(doc.export(), { model, identity: bob });
+  expect(bobs.permissions[0].canDecrypt).toBe(true);
+  expect(() => bobs.stage(put("x", "denied"), { permission })).toThrow(
+    "Application writer required",
+  );
+  const forged = await forge(bobs.export(), bob, [
+    { op: "events", version: 1, events: [put("x", "denied")] },
+  ]);
+  const opened = await openDocument(forged, { model, identity: alice });
+  expect(opened.state).toEqual({ notes: {} });
+  expect(opened.rejected).toEqual([
+    expect.objectContaining({ message: "Application writer required" }),
+  ]);
+  await agrees(opened, model, alice);
 });
 
-test("a group keeps at least one admin, and admins can promote and demote", async () => {
-  const { alice, bob } = await people();
-  const doc = await createDocument({ model: notes, identity: alice });
-  const group = doc.groups[0].id;
-  await expect(doc.removeMember(alice.publicIdentity, { group })).rejects.toThrow(
-    /at least one admin/,
-  );
-  await expect(doc.setMember(alice.publicIdentity, { group, role: "member" })).rejects.toThrow(
-    /at least one admin/,
-  );
-  await doc.setMember(bob.publicIdentity, { group, role: "admin" });
-  await doc.setMember(alice.publicIdentity, { group, role: "member" });
-  const bobs = await openDocument(doc.export(), { model: notes, identity: bob });
-  expect(bobs.groups[0].members.find((m) => m.identity.id === alice.publicIdentity.id)?.role).toBe(
-    "member",
-  );
-  await expect(doc.setMember(bob.publicIdentity, { group, role: "member" })).rejects.toThrow(
-    /admin/,
-  );
-});
-
-test("two members agree on a group's state whatever other groups they belong to", async () => {
+test("multiple permissions protect records in one application state and do not need unique names", async () => {
   const { alice, bob, carol } = await people();
   const doc = await createDocument({ model: notes, identity: alice });
-  const team = await doc.createGroup();
-  const leads = await doc.createGroup();
-  await doc.setMember(bob.publicIdentity, { group: team, role: "member" });
-  await doc.setMember(carol.publicIdentity, { group: team, role: "member" });
-  await doc.setMember(bob.publicIdentity, { group: leads, role: "member" });
-  doc.stage(put("1", "team"), { group: team });
+  doc.stage(put("public", "plain"));
   await doc.commit();
-  doc.stage(put("2", "leads"), { group: leads });
+  const financial = await doc.createPermission("records");
+  const personal = await doc.createPermission("records");
+  expect(personal).not.toBe(financial);
+  doc.stage(put("financial", "invoice"), { permission: financial });
   await doc.commit();
-  const [bobs, carols] = await Promise.all(
-    [bob, carol].map((identity) => openDocument(doc.export(), { model: notes, identity })),
-  );
-  expect(bobs.state(team)).toEqual(carols.state(team));
-  expect(bobs.rejected).toEqual(carols.rejected);
-  expect(() => carols.state(leads)).toThrow(/cannot read/);
+  doc.stage(put("personal", "private"), { permission: personal });
+  await doc.commit();
+  await doc.grantPermission(financial, bob.publicIdentity);
+  const bobs = await openDocument(doc.export(), { model: notes, identity: bob });
+  expect(doc.state).toEqual({
+    notes: { public: "plain", financial: "invoice", personal: "private" },
+  });
+  expect(bobs.state).toEqual({ notes: { public: "plain", financial: "invoice" } });
+  expect(bobs.unreadable).toBe(1);
+  expect(bobs.permissions).toEqual([
+    { id: financial, name: "records", canDecrypt: true },
+    { id: personal, name: "records", canDecrypt: false },
+  ]);
+  expect(() => bobs.stage(put("x", "blind"), { permission: personal })).toThrow(/permission's key/);
+  bobs.stage(put("bob", "allowed despite partial history"));
+  await bobs.commit();
+  await bobs.grantPermission(financial, carol.publicIdentity);
+  const carols = await openDocument(bobs.export(), { model: notes, identity: carol });
+  expect(carols.state).toEqual(bobs.state);
+  expect(carols.unreadable).toBe(1);
+  expect(carols.permissions).toEqual(bobs.permissions);
+  expect(carols.grants).toEqual(bobs.grants);
+  await agrees(bobs, notes, bob);
 });
 
-// Alice admins a team with Bob and Mallory; Carol was added and then removed (epoch 1).
-async function team() {
-  const cast = await people();
-  const doc = await createDocument({ model: notes, identity: cast.alice });
-  const group = await doc.createGroup();
-  for (const identity of [cast.bob, cast.carol, cast.mallory]) {
-    await doc.setMember(identity.publicIdentity, { group, role: "member" });
-  }
-  await doc.removeMember(cast.carol.publicIdentity, { group });
-  const bytes = doc.export();
-  const keys = await keysOf(bytes, cast.alice, group);
-  const recipients = [await identityToRecipient(keys["0"]), await identityToRecipient(keys["1"])];
-  return { ...cast, doc, group, bytes, recipients };
-}
+test("historical grants change reader-relative batch rejection without rewriting any earlier entries", async () => {
+  const { alice, bob } = await people();
+  const doc = await createDocument({ model: notes, identity: alice });
+  const permission = await doc.createPermission("financial");
+  doc.stage(put("hidden", "old row"), { permission });
+  await doc.commit();
+  doc.stage({ type: "note.remove", data: { id: "hidden" } });
+  await doc.commit();
+  const prior = await openLedger(doc.export());
+  const partial = await openDocument(doc.export(), { model: notes, identity: bob });
+  expect(partial.state).toEqual({ notes: {} });
+  expect(partial.unreadable).toBe(1);
+  expect(partial.rejected).toEqual([expect.objectContaining({ message: "No note hidden" })]);
+  expect(doc.rejected).toEqual([]);
+  await doc.grantPermission(permission, bob.publicIdentity);
+  const whole = await openDocument(doc.export(), { model: notes, identity: bob });
+  expect(whole.state).toEqual(doc.state);
+  expect(whole.unreadable).toBe(0);
+  expect(whole.rejected).toEqual([]);
+  expect((await openLedger(doc.export())).commits.slice(0, prior.commits.length)).toEqual(
+    prior.commits,
+  );
+  await agrees(doc, notes, alice);
+});
 
-test("replay rejects every membership and events record its authority rules forbid", async () => {
-  const { alice, bob, carol, mallory, doc, group, bytes, recipients } = await team();
-  const outsider = await createIdentity();
-  const fake = await identityToRecipient(await generateX25519Identity());
-  const fresh = await identityToRecipient(await generateX25519Identity());
-  const other = `group:${base64urlnopad.encode(new Uint8Array(16).fill(5))}`;
-  const main = doc.groups.find((g) => g.default)!.id;
-  const note = [put("x", "forged")];
-  const version0 = {
-    op: "events",
-    group,
-    epoch: 1,
-    ciphertext: base64urlnopad.encode(
-      await encrypt(encoder.encode(JSON.stringify({ events: note, version: 0 })), [recipients[1]]),
-    ),
+test("future confidentiality uses a new permission while old grants remain effective", async () => {
+  const { alice, bob, carol } = await people();
+  const doc = await createDocument({ model: notes, identity: alice });
+  const old = await doc.createPermission("financial");
+  await doc.grantPermission(old, bob.publicIdentity);
+  doc.stage(put("row", "historical"), { permission: old });
+  await doc.commit();
+  const next = await doc.createPermission("financial");
+  await doc.grantPermission(next, carol.publicIdentity);
+  doc.stage(put("row", "future"), { permission: next });
+  await doc.commit();
+  const bobs = await openDocument(doc.export(), { model: notes, identity: bob });
+  const carols = await openDocument(doc.export(), { model: notes, identity: carol });
+  expect(bobs.state).toEqual({ notes: { row: "historical" } });
+  expect(carols.state).toEqual({ notes: { row: "future" } });
+  expect(bobs.unreadable).toBe(1);
+  expect(carols.unreadable).toBe(1);
+  expect(bobs.grants).toHaveLength(4);
+  const last = (await openLedger(doc.export())).commits.at(-1)!.entries[0].payload as {
+    ciphertext: string;
   };
+  await expect(
+    decrypt(base64urlnopad.decode(last.ciphertext), await secretOf(doc.export(), bob, old)),
+  ).rejects.toThrow();
+  await agrees(doc, notes, alice);
+});
 
-  const cases: [Identity, JsonObject[], string][] = [
-    [carol, [await eventsEntry(group, 1, note, [recipients[1]])], "The author is not a member"],
-    [outsider, [await eventsEntry(group, 1, note, [recipients[1]])], "The author is not a member"],
-    [
-      bob,
-      [await eventsEntry(group, 0, note, [recipients[0]])],
-      "Not encrypted to the group's current epoch",
-    ],
-    [
-      bob,
-      [await eventsEntry(group, 1, note, [fake])],
-      "The events can't be read with the epoch's key",
-    ],
-    [bob, [version0], "The events can't be read with the epoch's key"],
-    [
-      bob,
-      [{ op: "set", group, identity: carol.publicIdentity, role: "member" }],
-      "Only an admin can change membership",
-    ],
-    [
-      bob,
-      [{ op: "remove", group, identity: mallory.publicIdentity, recipient: fresh }],
-      "Only an admin can change membership",
-    ],
-    [alice, [{ op: "set", group, identity: bob.publicIdentity, role: "member" }], "No change"],
-    [
-      alice,
-      [{ op: "set", group, identity: alice.publicIdentity, role: "member" }],
-      "A group keeps at least one admin",
-    ],
-    [
-      alice,
-      [{ op: "remove", group, identity: alice.publicIdentity, recipient: fresh }],
-      "A group keeps at least one admin",
-    ],
-    [
-      alice,
-      [{ op: "remove", group, identity: carol.publicIdentity, recipient: fresh }],
-      "Not a member",
-    ],
-    [
-      mallory,
-      [{ op: "create", group, model: "notes", version: 1, recipient: fresh }],
-      "The group exists",
-    ],
-    [alice, [await eventsEntry(other, 0, note, [recipients[1]])], "Unknown group"],
-    [
-      alice,
-      [
-        { op: "set", group, identity: carol.publicIdentity, role: "member" },
-        await eventsEntry(group, 1, note, [recipients[1]]),
-      ],
-      "A commit holds one record",
-    ],
-    [
-      alice,
-      [
-        await eventsEntry(group, 1, note, [recipients[1]]),
-        await eventsEntry(main, 0, note, [recipients[1]]),
-      ],
-      "A commit's entries share one group",
-    ],
-    [
-      alice,
-      [{ hello: 1 }, await eventsEntry(group, 1, note, [recipients[1]])],
-      "A commit's entries share one group",
-    ],
-    [
-      alice,
-      [{ op: "remove", group, identity: mallory.publicIdentity, recipient: recipients[0] }],
-      "The key is already in use",
-    ],
-    [
-      alice,
-      [{ op: "set", group, identity: bob.publicIdentity, role: "owner" }],
-      "Malformed record",
-    ],
-    [
-      alice,
-      [{ op: "remove", group, identity: bob.publicIdentity, recipient: "age1nope" }],
-      "Malformed record",
-    ],
-    [alice, [{ op: "events", group, epoch: "one", ciphertext: "x" }], "Malformed record"],
+test("bad, unrelated, mislabelled and duplicate grants do not poison a later working key", async () => {
+  const { alice, bob, carol } = await people();
+  const doc = await createDocument({ model: notes, identity: alice });
+  const permission = await doc.createPermission("financial");
+  const other = await doc.createPermission("personal");
+  doc.stage(put("protected", "secret"), { permission });
+  await doc.commit();
+  const secret = await secretOf(doc.export(), alice, permission);
+  const unrelated = await generateX25519Identity();
+  let document = doc.export();
+  const records = [
+    { op: "grant", permission, to: bob.publicIdentity.id, ciphertext: "not age" },
+    await wrapped(permission, unrelated, bob.publicIdentity),
+    await wrapped(other, secret, bob.publicIdentity),
+    await wrapped(permission, secret, carol.publicIdentity),
+    { op: "grant", permission, to: bob.publicIdentity.id, ciphertext: "", extra: true },
+    await wrapped(permission, secret, bob.publicIdentity),
+    await wrapped(permission, secret, bob.publicIdentity),
+    await wrapped(permission, unrelated, bob.publicIdentity),
   ];
-  for (const [signer, payloads, message] of cases) {
-    const opened = await openDocument(await forge(bytes, signer, payloads), {
+  for (const record of records) document = await forge(document, alice, [record]);
+  const opened = await openDocument(document, { model: notes, identity: bob });
+  expect(opened.state).toEqual({ notes: { protected: "secret" } });
+  expect(opened.unreadable).toBe(0);
+  expect(opened.permissions.map((p) => p.canDecrypt)).toEqual([true, false]);
+  expect(opened.rejected).toEqual([
+    expect.objectContaining({ message: "Malformed Concord record" }),
+  ]);
+  expect(opened.grants).toHaveLength(9);
+  await opened.grantPermission(permission, carol.publicIdentity);
+  await agrees(opened, notes, bob);
+});
+
+test("a grant addressed elsewhere is visible without implying that this reader holds its key", async () => {
+  const { alice, bob, carol } = await people();
+  const doc = await createDocument({ model: notes, identity: alice });
+  const permission = await doc.createPermission("financial");
+  const secret = await secretOf(doc.export(), alice, permission);
+  const record = await wrapped(permission, secret, bob.publicIdentity);
+  record.to = carol.publicIdentity.id;
+  const opened = await openDocument(await forge(doc.export(), alice, [record]), {
+    model: notes,
+    identity: bob,
+  });
+  expect(opened.grants.at(-1)?.to).toBe(carol.publicIdentity.id);
+  expect(opened.permissions[0].canDecrypt).toBe(false);
+});
+
+test("permission declarations cannot rename or redefine an already declared recipient", async () => {
+  const { alice } = await people();
+  const doc = await createDocument({ model: notes, identity: alice });
+  const permission = await doc.createPermission("first");
+  const secret = await secretOf(doc.export(), alice, permission);
+  const document = await forge(doc.export(), alice, [
+    { op: "permission", name: "redefined", recipient: permission },
+    await wrapped(permission, secret, alice.publicIdentity),
+  ]);
+  const opened = await openDocument(document, { model: notes, identity: alice });
+  expect(opened.permissions).toEqual([{ id: permission, name: "first", canDecrypt: true }]);
+  expect(opened.rejected).toEqual([
+    expect.objectContaining({ message: "Permission already declared" }),
+  ]);
+  expect(opened.grants).toHaveLength(1);
+});
+
+test("application commits have one visibility scope and reject a failing readable batch atomically", async () => {
+  const { alice } = await people();
+  for (const protectedBatch of [false, true]) {
+    const doc = await createDocument({ model: notes, identity: alice });
+    const permission = await doc.createPermission("financial");
+    const events = [put("lost", "not adopted"), { type: "note.remove", data: { id: "missing" } }];
+    const record = protectedBatch
+      ? await encrypted(permission, events)
+      : { op: "events", version: 1, events };
+    const opened = await openDocument(await forge(doc.export(), alice, [record]), {
       model: notes,
       identity: alice,
     });
-    expect(opened.rejected).toEqual([expect.objectContaining({ reason: "authority", message })]);
-    expect(opened.state(group)).toEqual({ notes: {} });
-    expect(opened.groups.find((g) => g.id === group)?.members).toHaveLength(3);
+    expect(opened.state).toEqual({ notes: {} });
+    expect(opened.rejected).toEqual([expect.objectContaining({ message: "No note missing" })]);
+    opened.stage(put("later", "accepted"));
+    await opened.commit();
+    expect(opened.state).toEqual({ notes: { later: "accepted" } });
+    await agrees(opened, notes, alice);
   }
-});
-
-test("a commit whose events fail reduce is rejected whole, and later commits still apply", async () => {
-  const { alice, group, bytes, recipients } = await team();
-  const bad = await eventsEntry(
-    group,
-    1,
-    [put("1", "kept?"), { type: "note.remove", data: { id: "missing" } }],
-    [recipients[1]],
-  );
-  const later = await openDocument(await forge(bytes, alice, [bad]), {
-    model: notes,
-    identity: alice,
-  });
-  later.stage(put("2", "later"), { group });
-  await later.commit();
-  const reopened = await openDocument(later.export(), { model: notes, identity: alice });
-  expect(reopened.state(group)).toEqual({ notes: { 2: "later" } });
-  expect(reopened.rejected).toEqual([
-    expect.objectContaining({ reason: "application", message: "No note missing" }),
-  ]);
-});
-
-test("forged, mislabelled and multi-recipient keys give every member the same result", async () => {
-  const { alice, bob, mallory, doc, group, bytes, recipients } = await team();
-  const fake = await generateX25519Identity();
-  const main = doc.groups.find((g) => g.default)!.id;
-  const malloryKeys = await keysOf(bytes, mallory, group);
-  const forged = await forge(bytes, mallory, [
-    await wrapEntry(group, { 1: fake }, bob),
-    await wrapEntry(group, { 0: fake }, bob),
-  ]);
-  const mislabelled = await forge(forged, mallory, [
-    await wrapEntry(main, { 0: malloryKeys["1"] }, bob),
-  ]);
-  const both = await forge(mislabelled, mallory, [
-    await eventsEntry(
-      group,
-      1,
-      [put("1", "to two recipients")],
-      [recipients[1], await identityToRecipient(fake)],
-    ),
-  ]);
-  const unreadable = await forge(both, mallory, [
-    await eventsEntry(
-      group,
-      1,
-      [put("2", "to the fake key only")],
-      [await identityToRecipient(fake)],
-    ),
-  ]);
-
-  const [alices, bobs] = await Promise.all(
-    [alice, bob].map((identity) => openDocument(unreadable, { model: notes, identity })),
-  );
-  expect(alices.state(group)).toEqual({ notes: { 1: "to two recipients" } });
-  expect(bobs.state(group)).toEqual(alices.state(group));
-  expect(bobs.rejected).toEqual(alices.rejected);
-  expect(bobs.rejected).toEqual([
-    expect.objectContaining({
-      reason: "authority",
-      message: "The events can't be read with the epoch's key",
-    }),
-  ]);
-  expect(() => bobs.state(main)).toThrow(/cannot read/);
-});
-
-test("a wrap holding something that isn't a key neither breaks opening nor blocks removal", async () => {
-  const { alice, bob, mallory, group, bytes } = await team();
-  const own: GroupId = `group:${base64urlnopad.encode(new Uint8Array(16).fill(3))}`;
-  const ownRecipient = await identityToRecipient(await generateX25519Identity());
-  const withGarbage = await forge(bytes, mallory, [
-    { op: "create", group: own, model: "notes", version: 1, recipient: ownRecipient },
-    await wrapEntry(own, { 0: "garbage" }, bob),
-  ]);
-  const nextEpoch = await forge(withGarbage, mallory, [
-    await wrapEntry(group, { 2: "garbage" }, bob),
-    await wrapEntry(group, { 2: `AGE-SECRET-KEY-1${"Q".repeat(58)}` }, alice),
-  ]);
-  const alices = await openDocument(nextEpoch, { model: notes, identity: alice });
-  await alices.removeMember(bob.publicIdentity, { group });
-  alices.stage(put("1", "after removal"), { group });
-  await alices.commit();
-
-  const [bobs, mallorys] = await Promise.all(
-    [bob, mallory].map((identity) => openDocument(alices.export(), { model: notes, identity })),
-  );
-  expect(bobs.groups.find((g) => g.id === group)?.members).toHaveLength(2);
-  expect(() => bobs.state(own)).toThrow(/cannot read/);
-  expect(mallorys.state(group)).toEqual({ notes: { 1: "after removal" } });
-});
-
-test("a group created with another group's key is rejected, so a relabelled wrap opens nothing", async () => {
-  const { bob, mallory, group, bytes, recipients } = await team();
-  const bobsWrap = (await openLedger(bytes)).commits
-    .flatMap((commit) => commit.entries.map((entry) => entry.payload as JsonObject))
-    .find(
-      (payload) =>
-        payload.op === "wrap" && payload.group === group && payload.to === bob.publicIdentity.id,
-    )!;
-  const copycat = `group:${base64urlnopad.encode(new Uint8Array(16).fill(4))}`;
-  const forged = await forge(bytes, mallory, [
-    { op: "create", group: copycat, model: "notes", version: 1, recipient: recipients[0] },
-    { ...bobsWrap, group: copycat },
-  ]);
-  const bobs = await openDocument(forged, { model: notes, identity: bob });
-  expect(bobs.groups.map((g) => g.id)).not.toContain(copycat);
-  expect(bobs.rejected).toEqual([
-    expect.objectContaining({
-      group: copycat,
-      reason: "authority",
-      message: "The key is already in use",
-    }),
-  ]);
-});
-
-test("a wrap is read only by the member it is addressed to", async () => {
-  const { carol, mallory, group, bytes } = await team();
-  const keys = await keysOf(bytes, mallory, group);
-  const plaintext = encoder.encode(JSON.stringify({ epochs: { 1: keys["1"] } }));
-  const ciphertext = await encrypt(plaintext, [mallory.publicIdentity, carol.publicIdentity]);
-  const routed = await forge(bytes, mallory, [
-    {
-      op: "wrap",
-      group,
-      to: mallory.publicIdentity.id,
-      ciphertext: base64urlnopad.encode(ciphertext),
-    },
-  ]);
-  const writes = await openDocument(routed, { model: notes, identity: mallory });
-  writes.stage(put("1", "after carol left"), { group });
-  await writes.commit();
-  const carols = await openDocument(writes.export(), { model: notes, identity: carol });
-  expect(carols.state(group)).toEqual({ notes: {} });
-  expect(carols.unreadable).toBe(1);
-});
-
-test("anyone can create a group and add others, which grants nothing elsewhere", async () => {
-  const { alice, mallory, group, bytes } = await team();
-  const theirs = await openDocument(bytes, { model: notes, identity: mallory });
-  const own = await theirs.createGroup();
-  await theirs.setMember(alice.publicIdentity, { group: own, role: "member" });
-  const alices = await openDocument(theirs.export(), { model: notes, identity: alice });
-  expect(alices.groups.map((g) => g.id)).toContain(own);
-  expect(alices.groups.find((g) => g.id === group)?.members).toHaveLength(3);
-  expect(alices.groups.find((g) => g.default)?.members).toHaveLength(1);
-});
-
-test("each group pins its model, and a newer version refuses only that group", async () => {
-  const { alice } = await people();
   const doc = await createDocument({ model: notes, identity: alice });
-  const team = await doc.createGroup();
-  const newer = defineModel({ ...notes, version: 2 });
-  const v2 = await openDocument(doc.export(), { model: newer, identity: alice });
-  v2.stage(put("1", "v2"), { group: team });
-  await v2.commit();
-
-  const v1 = await openDocument(v2.export(), { model: notes, identity: alice });
-  expect(() => v1.state(team)).toThrow(/needs model version 2/);
-  expect(v1.state()).toEqual({ notes: {} });
-  const other = defineModel({ ...notes, id: "tasks" });
-  const tasks = await openDocument(doc.export(), { model: other, identity: alice });
-  expect(() => tasks.state()).toThrow(/uses model notes/);
-});
-
-test("events in an unsupported group count as unreadable only for readers without the key", async () => {
-  const { alice, bob } = await people();
-  const tasks = defineModel<Notes>({
-    ...notes,
-    id: "tasks",
-    reduce: (state, event) => ({ notes: { ...state.notes, [event.type]: "task" } }),
-  });
-  const theirs = await createDocument({ model: tasks, identity: bob });
-  for (const type of ["task.add", "task.done"]) {
-    theirs.stage({ type, data: null });
-    await theirs.commit();
-  }
-  const outsider = await openDocument(theirs.export(), { model: notes, identity: alice });
-  expect(outsider.unreadable).toBe(2);
-  const creator = await openDocument(theirs.export(), { model: notes, identity: bob });
-  expect(() => creator.state()).toThrow(/uses model tasks/);
-  expect(creator.unreadable).toBe(0);
-  expect(creator.rejected).toEqual([]);
-
-  const doc = await createDocument({ model: notes, identity: alice });
-  const team = await doc.createGroup();
-  const newer = await openDocument(doc.export(), {
-    model: defineModel<Notes>({ ...notes, version: 2 }),
-    identity: alice,
-  });
-  newer.stage(put("1", "v2"), { group: team });
-  await newer.commit();
-  newer.stage(put("2", "v2 again"), { group: team });
-  await newer.commit();
-  const holder = await openDocument(newer.export(), { model: notes, identity: alice });
-  expect(() => holder.state(team)).toThrow(/needs model version 2/);
-  expect(holder.unreadable).toBe(0);
-  expect(holder.rejected).toEqual([]);
-});
-
-test("only an admin can raise a group's model version", async () => {
-  const { alice, mallory, group, bytes, recipients } = await team();
-  const huge = {
-    op: "events",
-    group,
-    epoch: 1,
-    ciphertext: base64urlnopad.encode(
-      await encrypt(
-        encoder.encode(
-          JSON.stringify({ events: [put("x", "lock")], version: Number.MAX_SAFE_INTEGER }),
-        ),
-        [recipients[1]],
-      ),
-    ),
-  };
-  const locked = await openDocument(await forge(bytes, mallory, [huge]), {
-    model: notes,
-    identity: alice,
-  });
-  expect(locked.rejected).toEqual([
-    expect.objectContaining({
-      reason: "authority",
-      message: "Only an admin can raise the group's model version",
-    }),
+  const permission = await doc.createPermission("financial");
+  const mixed = await forge(doc.export(), alice, [
+    { op: "events", version: 1, events: [put("public", "not adopted")] },
+    await encrypted(permission, [put("private", "not adopted")]),
   ]);
-  expect(locked.state(group)).toEqual({ notes: {} });
-  await locked.removeMember(mallory.publicIdentity, { group });
-
-  const v2 = defineModel<Notes>({
-    ...notes,
-    version: 2,
-    reduce: (state, event) =>
-      event.type === "note.tag"
-        ? state
-        : notes.reduce(state, event, { author: alice.publicIdentity, version: 2 }),
-  });
-  const upgraded = await openDocument(locked.export(), { model: v2, identity: alice });
-  upgraded.stage({ type: "note.tag", data: null }, { group });
-  await upgraded.commit();
-  const older = await openDocument(upgraded.export(), { model: notes, identity: alice });
-  expect(() => older.state(group)).toThrow(/needs model version 2/);
-  expect(older.rejected).toHaveLength(1);
+  const opened = await openDocument(mixed, { model: notes, identity: alice });
+  expect(opened.state).toEqual({ notes: {} });
+  expect(opened.rejected).toHaveLength(1);
 });
 
-test("a group created on a newer model version refuses older readers", async () => {
-  const { alice } = await people();
-  const v2 = defineModel<Notes>({ ...notes, version: 2 });
-  const doc = await createDocument({ model: v2, identity: alice });
-  const older = await openDocument(doc.export(), { model: notes, identity: alice });
-  expect(() => older.state()).toThrow(/needs model version 2/);
-});
-
-test("reduce receives frozen state, so a mutating reducer cannot change accepted state", async () => {
-  const { alice } = await people();
-  const mutating = defineModel<Notes>({
-    ...notes,
-    reduce(state, event) {
-      state.notes[(event.data as { id: string }).id] = "mutated";
-      return state;
-    },
-  });
-  const doc = await createDocument({ model: mutating, identity: alice });
-  expect(() => doc.stage(put("1", "x"))).toThrow(TypeError);
-  expect(doc.state()).toEqual({ notes: {} });
-  expect(doc.draft).toBeNull();
-});
-
-test("a draft holds one group, and group operations wait for it", async () => {
+test("drafts require one scope, explicit encryption, and no pending events during key operations", async () => {
   const { alice, bob } = await people();
   const doc = await createDocument({ model: notes, identity: alice });
-  const team = await doc.createGroup();
-  doc.stage(put("1", "default"));
-  expect(() => doc.stage(put("2", "team"), { group: team })).toThrow(/one group/);
-  await expect(doc.createGroup()).rejects.toThrow(/draft/);
-  await expect(doc.setMember(bob.publicIdentity, { group: team, role: "member" })).rejects.toThrow(
-    /draft/,
-  );
+  const permission = await doc.createPermission("financial");
+  const other = await doc.createPermission("personal");
+  doc.stage(put("1", "encrypted"), { permission });
+  expect(() => doc.stage(put("2", "plain"))).toThrow(/one permission/);
+  expect(() => doc.stage(put("2", "other"), { permission: other })).toThrow(/one permission/);
+  await expect(doc.createPermission("later")).rejects.toThrow(/draft/);
+  await expect(doc.grantPermission(permission, bob.publicIdentity)).rejects.toThrow(/draft/);
+  await doc.commit();
+  doc.stage(put("2", "plain"));
+  expect(doc.draft?.permission).toBeNull();
   doc.discard();
   expect(doc.draft).toBeNull();
   await expect(doc.commit()).rejects.toThrow(/Nothing is staged/);
 });
 
-test("tampered bytes do not open", async () => {
-  const { alice } = await people();
-  const doc = await createDocument({ model: notes, identity: alice });
-  const bytes = doc.export();
-  const tampered = bytes.slice();
-  tampered[tampered.length - 40] ^= 1;
-  await expect(openDocument(tampered, { model: notes, identity: alice })).rejects.toThrow();
+test("model ID is fixed, event versions are historical context, and no signer controls upgrades", async () => {
+  const { alice, bob } = await people();
+  const versioned = defineModel<Json>({
+    id: "versions",
+    version: 1,
+    initial: () => [],
+    reduce(state, _event, context) {
+      return [...(state as Json[]), { version: context.version, author: context.author.id }];
+    },
+  });
+  const doc = await createDocument({ model: versioned, identity: alice });
+  doc.stage({ type: "v1", data: null });
+  await doc.commit();
+  const upgraded = await openDocument(doc.export(), {
+    model: { ...versioned, version: 2 },
+    identity: bob,
+  });
+  upgraded.stage({ type: "v2", data: null });
+  await upgraded.commit();
+  expect(upgraded.state).toEqual([
+    { version: 1, author: alice.publicIdentity.id },
+    { version: 2, author: bob.publicIdentity.id },
+  ]);
+  await expect(
+    openDocument(upgraded.export(), { model: versioned, identity: alice }),
+  ).rejects.toThrow(/needs model version 2/);
+  const oldBatch = await forge(upgraded.export(), alice, [
+    { op: "events", version: 1, events: [{ type: "v1-again", data: null }] },
+  ]);
+  const opened = await openDocument(oldBatch, {
+    model: { ...versioned, version: 2 },
+    identity: alice,
+  });
+  expect((opened.state as Json[]).at(-1)).toEqual({ version: 1, author: alice.publicIdentity.id });
+  await expect(
+    openDocument(doc.export(), { model: { ...versioned, id: "unrelated" }, identity: alice }),
+  ).rejects.toThrow(/uses model versions/);
 });
 
-test("the raw bytes show membership but not event types or data", async () => {
+test("unreadable encrypted versions make no compatibility claim, while a historical grant exposes unsupported versions", async () => {
+  const { alice, bob } = await people();
+  const doc = await createDocument({ model: { ...notes, version: 2 }, identity: alice });
+  const permission = await doc.createPermission("financial");
+  doc.stage(put("2", "new version"), { permission });
+  await doc.commit();
+  const older = await openDocument(doc.export(), { model: notes, identity: bob });
+  expect(older.state).toEqual({ notes: {} });
+  expect(older.unreadable).toBe(1);
+  await doc.grantPermission(permission, bob.publicIdentity);
+  await expect(openDocument(doc.export(), { model: notes, identity: bob })).rejects.toThrow(
+    /needs model version 2/,
+  );
+  expect((await openLedger(doc.export())).head).toBe(doc.head);
+});
+
+test("closed records reject extra fields, unknown permissions and unrelated entry kinds without changing accepted state", async () => {
+  const { alice } = await people();
+  const doc = await createDocument({ model: notes, identity: alice });
+  const permission = (await identityToRecipient(await generateX25519Identity())) as PermissionId;
+  const records: JsonObject[][] = [
+    [{ op: "events", version: 1, events: [], extra: true }],
+    [{ op: "events", version: 0, events: [put("x", "bad")] }],
+    [{ op: "events", version: 1, events: [] }],
+    [{ op: "events", version: 1, events: [{ ...put("x", "bad"), extra: 1 }] }],
+    [{ op: "encrypted", permission, ciphertext: "bad" }],
+    [{ op: "grant", permission, to: alice.publicIdentity.id, ciphertext: "bad" }],
+    [{ op: "permission", name: "alone", recipient: permission }],
+    [{ op: "document", format: 1, model: "notes" }],
+    [{ op: "unknown" }],
+  ];
+  for (const payload of records) {
+    const opened = await openDocument(await forge(doc.export(), alice, payload), {
+      model: notes,
+      identity: alice,
+    });
+    expect(opened.state).toEqual(doc.state);
+    expect(opened.permissions).toEqual([]);
+    expect(opened.rejected).toHaveLength(1);
+  }
+  const opened = await openDocument(
+    await forge(
+      doc.export(),
+      alice,
+      [{ op: "events", version: 1, events: [put("x", "other kind")] }],
+      "another.application",
+    ),
+    { model: notes, identity: alice },
+  );
+  expect(opened.rejected[0].message).toMatch(/only Concord entries/);
+});
+
+test("malformed encrypted records reject when a key is held and count as unreadable without it", async () => {
   const { alice, bob } = await people();
   const doc = await createDocument({ model: notes, identity: alice });
-  const team = await doc.createGroup();
-  await doc.setMember(bob.publicIdentity, { group: team, role: "member" });
-  doc.stage(put("note-id", "secret title"), { group: team });
-  await doc.commit();
-  const text = new TextDecoder().decode(doc.export());
-  for (const visible of [team, '"notes"', '"member"', bob.publicIdentity.publicKey]) {
-    expect(text).toContain(visible);
+  const permission = await doc.createPermission("financial");
+  const bodies = [
+    bytes('{"version":1,"events":[]}'),
+    bytes('{"version":1,"events":[{"type":"note.put","data":{"id":"1","title":0.5}}]}'),
+    new Uint8Array([255]),
+  ];
+  for (const body of bodies) {
+    const ciphertext = base64urlnopad.encode(await encrypt(body, [permission]));
+    const document = await forge(doc.export(), alice, [
+      { op: "encrypted", permission, ciphertext },
+    ]);
+    const holder = await openDocument(document, { model: notes, identity: alice });
+    const outsider = await openDocument(document, { model: notes, identity: bob });
+    expect(holder.rejected).toHaveLength(1);
+    expect(holder.unreadable).toBe(0);
+    expect(outsider.rejected).toEqual([]);
+    expect(outsider.unreadable).toBe(1);
   }
-  for (const hidden of ["note.put", "note-id", "secret title"]) expect(text).not.toContain(hidden);
 });
+
+test("Ledger verifies the document and Armour independently decrypts grants and protected event batches", async () => {
+  const { alice, bob } = await people();
+  const doc = await createDocument({ model: notes, identity: alice });
+  const permission = await doc.createPermission("financial");
+  doc.stage(put("secret", "content"), { permission });
+  await doc.commit();
+  const secret = await secretOf(doc.export(), alice, permission);
+  expect(await identityToRecipient(secret)).toBe(permission);
+  const record = (await openLedger(doc.export())).commits.at(-1)!.entries[0].payload as {
+    ciphertext: string;
+  };
+  expect(
+    JSON.parse(
+      new TextDecoder().decode(await decrypt(base64urlnopad.decode(record.ciphertext), secret)),
+    ),
+  ).toEqual({ version: 1, events: [put("secret", "content")] });
+  const envelope = await encrypt(doc.export(), [alice.publicIdentity, bob.publicIdentity]);
+  const unlocked = await openDocument(await decrypt(envelope, alice), {
+    model: notes,
+    identity: alice,
+  });
+  expect(unlocked.state).toEqual(doc.state);
+  expect(unlocked.head).toBe(doc.head);
+  const outsider = await openDocument(await decrypt(envelope, bob), {
+    model: notes,
+    identity: bob,
+  });
+  expect(outsider.unreadable).toBe(1);
+});
+
+test("the raw document reveals permission names, recipients and grant targets but not protected values", async () => {
+  const { alice, bob } = await people();
+  const doc = await createDocument({ model: notes, identity: alice });
+  const permission = await doc.createPermission("financial");
+  await doc.grantPermission(permission, bob.publicIdentity);
+  doc.stage(put("public-id", "public-title"));
+  await doc.commit();
+  doc.stage(put("hidden-id", "hidden-title"), { permission });
+  await doc.commit();
+  const raw = new TextDecoder().decode(doc.export());
+  for (const visible of [
+    "financial",
+    permission,
+    bob.publicIdentity.id,
+    alice.publicIdentity.publicKey,
+    "public-id",
+    "public-title",
+  ])
+    expect(raw).toContain(visible);
+  for (const hidden of ["hidden-id", "hidden-title", "AGE-SECRET-KEY-"])
+    expect(raw).not.toContain(hidden);
+});
+
+test("tampering, an unrelated Ledger and obsolete declarations do not open", async () => {
+  const { alice } = await people();
+  const doc = await createDocument({ model: notes, identity: alice });
+  const tampered = doc.export();
+  tampered[tampered.length - 40] ^= 1;
+  await expect(openDocument(tampered, { model: notes, identity: alice })).rejects.toThrow();
+  const declarations: (JsonObject | null)[] = [
+    null,
+    { op: "create", group: "old", model: "notes", version: 1 },
+    { op: "document", format: 2, model: "notes" },
+    { op: "document", format: 1, model: "notes", extra: true },
+  ];
+  for (const payload of declarations) {
+    const history = await createLedger({ signer: alice, entries: [{ kind: "concord", payload }] });
+    await expect(openDocument(history.export(), { model: notes, identity: alice })).rejects.toThrow(
+      /format 1/,
+    );
+  }
+});
+
+test.each([false, true])(
+  "every pending write isolates all mutations while keeping reads available (encrypted=%s)",
+  async (isEncrypted) => {
+    const { alice, bob, carol } = await people();
+    for (const operation of ["commit", "createPermission", "grantPermission"] as const) {
+      let hold: Promise<void> | undefined;
+      const identity: Identity = {
+        ...alice,
+        sign: async (data) => {
+          await hold;
+          return alice.sign(data);
+        },
+      };
+      const doc = await createDocument({ model: notes, identity });
+      const permission = await doc.createPermission("financial");
+      if (operation === "commit") doc.stage(put("1", "saved"), isEncrypted ? { permission } : {});
+      const before = {
+        head: doc.head,
+        bytes: doc.export(),
+        state: doc.state,
+        draft: doc.draft,
+        permissions: doc.permissions,
+        grants: doc.grants,
+      };
+      let release!: () => void;
+      hold = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const pending =
+        operation === "commit"
+          ? doc.commit()
+          : operation === "createPermission"
+            ? doc.createPermission("other")
+            : doc.grantPermission(permission, bob.publicIdentity);
+      try {
+        expect(() => doc.stage(put("x", "blocked"))).toThrow(/write is in progress/);
+        expect(() => doc.discard()).toThrow(/write is in progress/);
+        await expect(doc.commit()).rejects.toThrow(/write is in progress/);
+        await expect(doc.createPermission("blocked")).rejects.toThrow(/write is in progress/);
+        await expect(doc.grantPermission(permission, carol.publicIdentity)).rejects.toThrow(
+          /write is in progress/,
+        );
+        expect(doc.head).toBe(before.head);
+        expect(doc.export()).toEqual(before.bytes);
+        expect(doc.state).toBe(before.state);
+        expect(doc.draft).toBe(before.draft);
+        expect(doc.permissions).toEqual(before.permissions);
+        expect(doc.grants).toEqual(before.grants);
+      } finally {
+        release();
+        await pending;
+      }
+      await agrees(doc, notes, alice);
+      expect(doc.head).not.toBe(before.head);
+      doc.stage(put("after", "unlocked"));
+      await doc.commit();
+      expect(doc.state.notes.after).toBe("unlocked");
+    }
+  },
+);
+
+test.each([false, true])(
+  "failed signing keeps state and the exact draft for retry, including key operations (encrypted=%s)",
+  async (isEncrypted) => {
+    const { alice, bob } = await people();
+    let fail = false;
+    const identity: Identity = {
+      ...alice,
+      sign(data) {
+        if (fail) throw new Error("Signing unavailable");
+        return alice.sign(data);
+      },
+    };
+    const doc = await createDocument({ model: notes, identity });
+    const permission = await doc.createPermission("financial");
+    doc.stage(put("1", "retry"), isEncrypted ? { permission } : {});
+    const before = { bytes: doc.export(), state: doc.state, draft: doc.draft };
+    fail = true;
+    await expect(doc.commit()).rejects.toThrow("Signing unavailable");
+    expect(doc.export()).toEqual(before.bytes);
+    expect(doc.state).toBe(before.state);
+    expect(doc.draft).toBe(before.draft);
+    fail = false;
+    await doc.commit();
+    const committed = doc.export();
+    fail = true;
+    await expect(doc.createPermission("failed")).rejects.toThrow("Signing unavailable");
+    await expect(doc.grantPermission(permission, bob.publicIdentity)).rejects.toThrow(
+      "Signing unavailable",
+    );
+    expect(doc.export()).toEqual(committed);
+    expect(doc.permissions).toHaveLength(1);
+    expect(doc.grants).toHaveLength(1);
+    fail = false;
+    await doc.grantPermission(permission, bob.publicIdentity);
+    await agrees(doc, notes, alice);
+  },
+);
+
+test("failed encryption preserves the draft and releases the write guard", async () => {
+  const { alice } = await people();
+  const doc = await createDocument({ model: notes, identity: alice });
+  const permission = await doc.createPermission("financial");
+  doc.stage(put("1", "retry"), { permission });
+  const before = { bytes: doc.export(), draft: doc.draft };
+  const random = vi.spyOn(globalThis.crypto, "getRandomValues").mockImplementationOnce(() => {
+    throw new Error("Encryption randomness unavailable");
+  });
+  try {
+    await expect(doc.commit()).rejects.toThrow("Encryption randomness unavailable");
+  } finally {
+    random.mockRestore();
+  }
+  expect(doc.export()).toEqual(before.bytes);
+  expect(doc.draft).toBe(before.draft);
+  await doc.commit();
+  await agrees(doc, notes, alice);
+});
+
+test("a failed local replay never adopts the candidate history and permits retry", async () => {
+  const { alice } = await people();
+  let unavailable = false;
+  const model: Model<Notes> = {
+    ...notes,
+    reduce(state, event, context) {
+      if (unavailable) throw new Error("Reducer unavailable");
+      return notes.reduce(state, event, context);
+    },
+  };
+  const doc = await createDocument({ model, identity: alice });
+  doc.stage(put("1", "retry"));
+  const before = { bytes: doc.export(), draft: doc.draft, state: doc.state };
+  unavailable = true;
+  await expect(doc.commit()).rejects.toThrow(/not accepted/);
+  expect(doc.export()).toEqual(before.bytes);
+  expect(doc.draft).toBe(before.draft);
+  expect(doc.state).toBe(before.state);
+  unavailable = false;
+  await doc.commit();
+  await agrees(doc, model, alice);
+});
+
+test("permission creation adopts nothing when its creator grant cannot be recovered", async () => {
+  const { alice } = await people();
+  let unlocked = false;
+  const identity: Identity = {
+    ...alice,
+    withX25519Secret: (use) => {
+      if (!unlocked) throw new Error("Decryption unavailable");
+      return alice.withX25519Secret(use);
+    },
+  };
+  const doc = await createDocument({ model: notes, identity });
+  const before = doc.export();
+  await expect(doc.createPermission("records")).rejects.toThrow(/creator grant/);
+  expect(doc.export()).toEqual(before);
+  expect(doc.permissions).toEqual([]);
+  expect(doc.grants).toEqual([]);
+  unlocked = true;
+  const permission = await doc.createPermission("records");
+  expect(doc.permissions).toEqual([{ id: permission, name: "records", canDecrypt: true }]);
+  await agrees(doc, notes, alice);
+});
+
+test.each([false, true])(
+  "invalid reducer output rejects a readable batch atomically and later batches still apply (encrypted=%s)",
+  async (isEncrypted) => {
+    const { alice } = await people();
+    const model: Model<Notes> = {
+      ...notes,
+      reduce(state, event, context) {
+        if (event.type === "invalid.result") return { notes: undefined } as unknown as Notes;
+        return notes.reduce(state, event, context);
+      },
+    };
+    const doc = await createDocument({ model, identity: alice });
+    const permission = await doc.createPermission("records");
+    const events = [put("lost", "not adopted"), { type: "invalid.result", data: null }];
+    const record = isEncrypted
+      ? await encrypted(permission, events)
+      : { op: "events", version: 1, events };
+    const opened = await openDocument(await forge(doc.export(), alice, [record]), {
+      model,
+      identity: alice,
+    });
+    expect(opened.state).toEqual({ notes: {} });
+    expect(opened.rejected).toHaveLength(1);
+    opened.stage(put("kept", "later"));
+    await opened.commit();
+    expect(opened.state).toEqual({ notes: { kept: "later" } });
+    await agrees(opened, model, alice);
+  },
+);

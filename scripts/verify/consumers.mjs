@@ -438,7 +438,9 @@ export default defineConfig({
       assert.deepEqual(errors, []);
       await page.screenshot({ path: resolve(root, "artifacts/browser.png") });
       await page.close();
-      checks.push("Chromium: Identity, Seal, Armour, Ledger and an encrypted Concord group");
+      checks.push(
+        "Chromium: Identity, Seal, Armour, Ledger and selectively encrypted Concord records",
+      );
     } finally {
       await app.close();
     }

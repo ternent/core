@@ -1,7 +1,7 @@
 {
   "name": "@ternent/concord",
   "version": "0.3.0",
-  "description": "Shared, signed, partly private documents built from an application's events",
+  "description": "Portable, verifiable application databases with optional record encryption",
   "license": "ISC",
   "repository": {
     "type": "git",
@@ -11,6 +11,7 @@
   "files": [
     "dist",
     "README.md",
+    "SPEC.md",
     "llms.txt"
   ],
   "type": "module",

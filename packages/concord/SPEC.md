@@ -1,0 +1,115 @@
+# Concord format 1
+
+Working decision, 2026-11-28: "Proceed with one application state, reusable encryption
+capabilities and append-only grants." Permission names are descriptive metadata and need
+not be unique. A permission's native age recipient is its identifier. Local encrypted
+staging requires that permission's private key for validation and replay, independently
+of application authoring policy.
+
+## Container and records
+
+The sole container is Ledger version 2, including its canonical bytes, signed commit
+bodies, entry identifiers, authors and claimed times. Concord does not repeat those fields
+in payloads. Entry kind is `"concord"`; payload objects have exactly the fields below.
+Extra fields, unknown operations and malformed shapes reject their commit.
+
+| Operation              | Exact payload fields                                                            |
+| ---------------------- | ------------------------------------------------------------------------------- |
+| Document declaration   | `{ op: "document", format: 1, model: string }`                                  |
+| Permission declaration | `{ op: "permission", name: string, recipient: PermissionId }`                   |
+| Grant                  | `{ op: "grant", permission: PermissionId, to: IdentityId, ciphertext: string }` |
+| Plaintext batch        | `{ op: "events", version: positiveSafeInteger, events: Event[] }`               |
+| Encrypted batch        | `{ op: "encrypted", permission: PermissionId, ciphertext: string }`             |
+
+Genesis contains exactly the document declaration. Another format or model ID prevents
+opening. A later commit contains exactly one application batch, one grant, or a permission
+declaration followed by its creator grant. In the pair, the grant names the declared
+recipient and addresses the commit signer. System records and application batches do not
+mix. A batch contains at least one event and has one visibility scope.
+
+A `PermissionId` is a canonical lowercase age X25519 recipient: Bech32 `age` with 32 bytes.
+It identifies the key itself; there is no separately mutable recipient mapping. `name` is a
+nonempty Unicode string and is not unique. A second declaration of an existing recipient
+rejects the entire later commit, even if the name is identical. Grants and encrypted batches
+must refer to a permission declared earlier in signed order.
+
+`IdentityId` is Identity's `identity:` followed by 64 lowercase hex digits. Grant ciphertext
+is binary age encoded as unpadded base64url; its plaintext is the UTF-8 native age X25519
+secret-key string. It is wrapped through Armour to the supplied public identity. An
+addressed identity ID is metadata, not proof of successful decryption.
+
+Encrypted application plaintext is UTF-8 JSON with exactly `{ version, events }`; its age
+ciphertext uses the same transport encoding. Events have exactly `{ type, data }`. Data and
+state follow the README's Ledger JSON contract. Event versions describe the application,
+not this format number. The signed Ledger envelope remains canonical; encrypted plaintext
+need not be a second canonical container.
+
+## Opening and discovery
+
+1. Open and verify Ledger once. Check genesis and the supplied model ID.
+2. Read commits in signed order. Validate each commit's record shapes and permission
+   references before changing its public permission/grant view. Invalid record commits are
+   retained with rejection evidence and do not change those views.
+3. Discover candidate keys from grants addressed to this identity throughout history.
+   Decrypt and parse with Armour and age. Accept a candidate only when its derived public
+   recipient equals its permission identifier. A malformed, unrelated or duplicate candidate
+   cannot replace a working key or stop later grants being tried. Candidate failures do not
+   establish application rejection or another identity's decryptability.
+4. Replay valid application batches in signed order using all recovered keys, including
+   grants appearing after those batches. Public permission/grant records never reach the
+   application's reducer and have no application authoring authority.
+
+All declared permissions and structurally accepted grants are visible through inspection
+lists. `canDecrypt` means the local reader holds a verified matching key. Malformed signed
+records remain available through rejection evidence and the independently inspectable Ledger.
+
+## Application replay
+
+There is one captured `model.initial()` state per reader. A batch without a key increments
+`unreadable` once, irrespective of how many events its ciphertext might contain. It is not
+reduced, rejected or treated as an empty event list. If a key is held but age authentication,
+UTF-8 decoding or batch validation fails, the batch is rejected.
+
+A readable batch with a version above the supplied model version prevents opening. Otherwise,
+reduce each event using the commit's verified signer and the batch's recorded version.
+Validate and capture every output. Adopt the resulting state only if the whole batch
+succeeds. A throw or invalid output records `{ commit, message }` and preserves the previous
+state; later batches still apply. Rejection lists preserve signed commit order.
+
+Rejection is relative to the reader's available history and model. A later grant may make an
+earlier update or delete valid, or expose a previously unreadable rejected batch. Agreement
+requires equivalent readable histories and deterministic models; hidden dependencies do not
+have universal application transaction semantics. A commit is a cryptographic commitment,
+not a guarantee that every reader reconstructs the same application outcome.
+
+## Local authoring and adoption
+
+Each staged event selects plaintext or an available permission key. A draft cannot change
+scope. Local reduction uses this reader's current readable state. Key possession is required
+for local encrypted validation, not application authorization; public recipients remain
+usable for encryption independently through Armour and Ledger.
+
+Writes acquire the document guard before encryption or signing yields. All competing
+mutations fail while reads retain the previous state. Use a fresh Ledger writer to extend
+verified history without opening or verifying prior commits again. Prepare a private replay
+candidate and adopt history, state and public capability views together only after local
+acceptance. Failure preserves the existing draft and accepted values. A new creator grant
+must recover the new key before local creation is adopted.
+
+Apply ordinary local application batches incrementally. If a discovered key unlocks an
+existing permission's history, reconstruct application outcomes against the already verified
+Ledger and known keys before adopting; no additional Ledger verification is needed. Opening
+and incremental authoring produce equivalent results for the same identity and model.
+
+## Confidentiality and compatibility limits
+
+A grant discloses a reusable secret. It cannot be undone by another record or by hiding a
+materialized grant. Future confidentiality changes require a new permission and new grants.
+There is no upgrade governance: any signer can append a readable future-version batch that
+older models cannot open. Ledger remains independently usable for inspection, without a
+Concord inspection mode. Unreadable encrypted versions provide no compatibility guarantee.
+
+The raw document exposes declarations, names, recipients, grant targets, signers, claimed
+times, links, plaintext events/versions, protecting permission identifiers and ciphertext
+sizes. Signatures provide authorship and integrity, not application authorization or
+freshness. Storage access and publication policy remain outside Concord.

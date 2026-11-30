@@ -44,15 +44,27 @@ export async function proveConcord(): Promise<void> {
   check((await openLedger(history.export())).compare(history) === "equal", "Ledger");
 
   const doc = await createDocument({ model: notes, identity: alice });
-  const team = await doc.createGroup();
-  await doc.setMember(bob.publicIdentity, { group: team, role: "member" });
-  doc.stage({ type: "note.put", data: { id: "1", title: "hello browser" } }, { group: team });
+  doc.stage({ type: "note.put", data: { id: "1", title: "plaintext" } });
   await doc.commit();
+  const outsider = await openDocument(doc.export(), { model: notes, identity: bob });
+  check(outsider.state.notes["1"] === "plaintext" && outsider.permissions.length === 0, "plaintext database");
+  const financial = await doc.createPermission("financial");
+  doc.stage({ type: "note.put", data: { id: "2", title: "hello browser" } }, { permission: financial });
+  await doc.commit();
+  await doc.grantPermission(financial, bob.publicIdentity);
   const bobs = await openDocument(doc.export(), { model: notes, identity: bob });
-  check(bobs.state(team).notes["1"] === "hello browser", "Concord");
+  check(bobs.state.notes["1"] === "plaintext" && bobs.state.notes["2"] === "hello browser", "historical grant and one state");
+  const carol = await createIdentity();
+  await bobs.grantPermission(financial, carol.publicIdentity);
+  const carols = await openDocument(bobs.export(), { model: notes, identity: carol });
+  check(carols.state.notes["2"] === "hello browser", "delegated sharing");
+  check(Object.isFrozen(bobs.state.notes), "immutable state");
+  const envelope = await encrypt(bobs.export(), [bob.publicIdentity]);
+  const unlocked = await openDocument(await decrypt(envelope, bob), { model: notes, identity: bob });
+  check(unlocked.head === bobs.head && unlocked.state.notes["2"] === "hello browser", "whole-document Armour");
 
   const output = document.createElement("output");
   output.id = "concord-proof";
-  output.textContent = `Concord: ${bobs.state(team).notes["1"]}`;
+  output.textContent = `Concord: ${bobs.state.notes["2"]}`;
   document.body.append(output);
 }

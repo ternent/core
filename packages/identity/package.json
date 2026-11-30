@@ -1,6 +1,6 @@
 {
   "name": "@ternent/identity",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "One Ed25519 identity for the Ternent libraries",
   "license": "ISC",
   "repository": {

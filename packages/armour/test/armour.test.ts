@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { Buffer } from "node:buffer";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -116,6 +117,23 @@ test("inputs are captured at call time", async () => {
   const decrypting = decrypt(ciphertext, identity);
   ciphertext.fill(0);
   expect(await decrypting).toEqual(utf8("original"));
+});
+
+test("Buffer plaintext is captured before asynchronous encryption", async () => {
+  const identity = await createIdentity();
+  const plaintext = Buffer.from("original");
+  const pending = encrypt(plaintext, [identity.publicIdentity]);
+  plaintext.set(utf8("modified"));
+  expect(await decrypt(await pending, identity)).toEqual(utf8("original"));
+});
+
+test("Buffer ciphertext is captured before asynchronous decryption", async () => {
+  const identity = await createIdentity();
+  const ciphertext = Buffer.from(await encrypt(utf8("original"), [identity.publicIdentity]));
+  const replacement = await encrypt(utf8("modified"), [identity.publicIdentity]);
+  const pending = decrypt(ciphertext, identity);
+  ciphertext.set(replacement);
+  expect(await pending).toEqual(utf8("original"));
 });
 
 test("the native age CLI and Armour read each other's ciphertext", async () => {

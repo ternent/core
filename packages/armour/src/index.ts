@@ -78,5 +78,5 @@ function readPassphrase({ passphrase }: Passphrase): string {
 // age reads its input after the first await, so the caller's buffer is copied first.
 function copyBytes(value: Uint8Array): Uint8Array {
   if (!(value instanceof Uint8Array)) throw new TypeError("Expected bytes");
-  return value.slice();
+  return new Uint8Array(value);
 }

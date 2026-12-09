@@ -3,6 +3,18 @@ import { createSealHash, createSealProof, type SealProof } from "@ternent/seal";
 import { encrypt } from "@ternent/armour";
 import { createLedger, type History } from "@ternent/ledger";
 import { createDocument, defineModel, type PermissionId } from "@ternent/concord";
+import { createSolidAdapter, SolidStorageError, type SolidAdapter, type SolidSnapshot, type SolidWrite } from "@ternent/concord/adapters/solid";
+
+const solid: SolidAdapter = createSolidAdapter({ fetch });
+const pulled: SolidSnapshot = await solid.pull("https://pod.example/notes.json");
+const pushed: SolidWrite = await solid.push("https://pod.example/notes.json", pulled.bytes, { revision: pulled.revision });
+const status: number = new SolidStorageError("pull", 403).status;
+// @ts-expect-error conditional write options are required.
+await solid.push("https://pod.example/notes.json", pulled.bytes);
+// @ts-expect-error transport takes bytes, not text.
+await solid.push("https://pod.example/notes.json", "text", { revision: null });
+// @ts-expect-error a successful write need not return a readable revision.
+const strongRevision: string = pushed.revision;
 
 const alice = await createIdentity();
 const publicIdentity: PublicIdentity = alice.publicIdentity;

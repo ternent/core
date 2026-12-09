@@ -121,6 +121,44 @@ signing, encryption or replay failure preserves history, state, capabilities and
 for retry. Errors are ordinary `Error`s. A locally created permission is not adopted if
 its creator grant cannot be recovered. No mutation queue is maintained.
 
+## Store documents in Solid
+
+The optional `@ternent/concord/adapters/solid` export provides a small byte transport.
+It has no runtime imports. The document interface remains independent of storage;
+the application supplies its authenticated fetch function and chooses when to synchronize.
+
+```ts
+import { createSolidAdapter } from "@ternent/concord/adapters/solid";
+
+const storage = createSolidAdapter({ fetch: session.fetch });
+const url = "https://your-pod.example/documents/notes.json";
+await storage.push(url, doc.export(), { revision: null });
+const snapshot = await storage.pull(url);
+const reopened = await openDocument(snapshot.bytes, { model: notes, identity: alice });
+await storage.push(url, reopened.export(), { revision: snapshot.revision });
+```
+
+`session.fetch` comes from the application's Solid login SDK. Login, workspace folders,
+access policies, document verification, conflict resolution and automatic sync belong to
+the consumer. The adapter does not parse or normalize the bytes.
+
+- `pull(url)` returns `{ bytes, revision: string }` from one uncached GET. It requires
+  a successful full response and a readable, quoted strong ETag. The server must expose
+  `ETag` through CORS for browser consumers.
+- `push(url, bytes, { revision })` returns `{ revision: string | null }`. Use `null` to
+  create with `If-None-Match: *`, or a pulled strong revision to update with `If-Match`.
+  The server must enforce these conditions. A successful write without a strong ETag
+  returns `null`; pull and reconcile before updating again. A later HEAD cannot establish
+  which revision belongs to the submitted bytes.
+- `SolidStorageError.status` preserves failed HTTP statuses, including `401`, `403`,
+  `404`, `409` and `412`. Network errors propagate without retries. A failed response
+  after sending a write can leave its outcome unknown; pull before retrying. Revisions
+  are opaque transport values and do not establish history integrity or freshness.
+
+Both operations buffer a whole document in memory. Resource URLs must be absolute HTTP(S)
+URLs without credentials or fragments. The adapter captures the submitted bytes before
+yielding; the application retains its document and drafts when a transport operation fails.
+
 ## Partial replay and application validity
 
 An unreadable batch is not invalid or empty. Its events do not reach the reducer. A

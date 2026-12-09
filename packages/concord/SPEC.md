@@ -44,6 +44,13 @@ state follow the README's Ledger JSON contract. Event versions describe the appl
 not this format number. The signed Ledger envelope remains canonical; encrypted plaintext
 need not be a second canonical container.
 
+## Optional transport
+
+`@ternent/concord/adapters/solid` transports original bytes with opaque strong ETag
+revisions. It adds no fields or records to this format and does not open, verify,
+decrypt, replay or merge a document. The application opens pulled bytes through
+`openDocument` before adopting their state, and owns synchronization timing and conflicts.
+
 ## Opening and discovery
 
 1. Open and verify Ledger once. Check genesis and the supplied model ID.

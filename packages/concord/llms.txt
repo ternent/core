@@ -10,6 +10,16 @@ Exports: `createDocument`, `openDocument`, `defineModel`. Types: `Document`, `Mo
 Declarations: `dist/index.d.ts`. [README](README.md) covers the interface and three uses;
 [SPEC](SPEC.md) defines closed records, discovery, replay and local atomicity.
 
+Optional export: `@ternent/concord/adapters/solid` provides `createSolidAdapter` and
+`SolidStorageError`; types are `SolidAdapter`, `SolidSnapshot` and `SolidWrite`.
+`createSolidAdapter({ fetch: session.fetch })` returns explicit `pull(url)` and
+`push(url, bytes, { revision })`. Pull returns original bytes and a strong ETag from
+one uncached GET. Push uses null for create-only `If-None-Match: *` or a pulled strong
+revision for `If-Match`. A successful push can return a null revision; pull and reconcile
+before updating again. HTTP errors preserve status; network failures propagate without
+retries and may leave write outcome unknown. The module has no runtime imports. Login,
+folders, verification, sync timing and conflict resolution remain consumer-owned.
+
 ```ts
 import { createIdentity } from "@ternent/identity";
 import { createDocument, defineModel, openDocument } from "@ternent/concord";

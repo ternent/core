@@ -376,7 +376,7 @@ try {
     .join(", ");
   for (const executable of runtimes) {
     console.log(execFileSync(executable, ["consumer.mjs"], { cwd: consumer, encoding: "utf8" }));
-    for (const name of Object.keys(candidates))
+    for (const name of [...Object.keys(candidates), "@ternent/concord/adapters/solid"])
       console.log(
         execFileSync(executable, ["isolation.mjs", name], { cwd: consumer, encoding: "utf8" }),
       );

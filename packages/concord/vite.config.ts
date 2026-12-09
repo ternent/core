@@ -5,6 +5,6 @@ export default defineConfig({
   ...base,
   pack: {
     ...base.pack,
-    entry: { index: "src/index.ts" },
+    entry: { index: "src/index.ts", "adapters/solid": "src/adapters/solid.ts" },
   },
 });

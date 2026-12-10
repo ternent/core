@@ -1,5 +1,11 @@
 # @ternent/concord
 
+## 0.5.0
+
+### Minor Changes
+
+- 30336b6: Add the optional `@ternent/concord/adapters/solid` export for explicit byte pulls and conditional pushes through a caller-provided authenticated fetch function.
+
 ## 0.4.0
 
 ### Minor Changes

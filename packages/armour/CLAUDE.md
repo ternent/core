@@ -19,7 +19,7 @@ Keep its interface focused on encryption, decryption, key creation and recipient
 - Let age's errors through. No error classes, codes or result wrappers.
 - Copy input bytes before the first `await`: age reads them later. Read recipients
   and passphrases synchronously for the same reason.
-- The seed never enters Armour. Only the scoped X25519 secret does, and the Bech32
+- The seed never enters Armour. Only the scoped hybrid secret does, and the Bech32
   words built from it are cleared. A JavaScript string holding a secret key can't be
   erased, and that is accepted.
 - No text, file, codec or streaming variants. Callers own transport and size limits.

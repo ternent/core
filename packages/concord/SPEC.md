@@ -78,7 +78,9 @@ decrypt, replay or merge a document. The application opens pulled bytes through
 2. Read commits in signed order. Validate each commit's record shapes and permission
    references and public identity bindings before changing its public identity/permission/grant
    views. Invalid record commits are retained with rejection evidence and do not change
-   those views. Rebuild the public identity lookup from accepted publications.
+   those views. Rebuild the public identity lookup from structurally valid publications;
+   they count even when the commit's application batch is unreadable or later rejected
+   by the reducer, so readers with different permissions derive the same public lookup.
 3. Discover candidate keys from grants addressed to this identity throughout history.
    Decrypt and parse with Armour and age. Accept a candidate only when its derived public
    recipient equals its permission identifier. A malformed, unrelated or duplicate candidate

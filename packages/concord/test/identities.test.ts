@@ -1,4 +1,6 @@
 import { expect, test } from "vite-plus/test";
+import { base64urlnopad } from "@scure/base";
+import { encrypt } from "@ternent/armour";
 import { createIdentity, type Identity, type PublicIdentityBundle } from "@ternent/identity";
 import { createWriter, openLedger, type JsonObject } from "@ternent/ledger";
 import { createDocument, openDocument } from "../src/index.js";
@@ -76,6 +78,53 @@ test("a new author publishes once with its first write and staging uses the comp
     bob.publicIdentity.id,
   ]);
 });
+
+test.each([false, true])(
+  "a first author's publication survives rejected or unreadable events (encrypted=%s)",
+  async (encrypted) => {
+    const alice = await createIdentity();
+    const bob = await createIdentity();
+    const carol = await createIdentity();
+    const rejecting = {
+      ...model,
+      reduce: () => {
+        throw new Error("Application refusal");
+      },
+    };
+    const doc = await createDocument({ model: rejecting, identity: alice });
+    const shared = await doc.createPermission("shared");
+    await doc.grantPermission(shared, carol.publicIdentity);
+    const hidden = await doc.createPermission("hidden");
+    const batch = { version: 1, events: [event] };
+    const record: JsonObject = encrypted
+      ? {
+          op: "encrypted",
+          permission: hidden,
+          ciphertext: base64urlnopad.encode(
+            await encrypt(new TextEncoder().encode(JSON.stringify(batch)), [hidden]),
+          ),
+        }
+      : { op: "events", ...batch };
+    const bytes = await append(doc.export(), bob, [publication(bob.publicIdentity), record]);
+    for (const identity of [alice, carol]) {
+      const reader = await openDocument(bytes, { model: rejecting, identity });
+      const unreadable = encrypted && identity === carol;
+      expect(reader.state).toBe(0);
+      expect(reader.unreadable).toBe(unreadable ? 1 : 0);
+      expect(reader.rejected).toEqual(
+        unreadable ? [] : [expect.objectContaining({ message: "Application refusal" })],
+      );
+      await reader.grantPermission(shared, bob.publicIdentity.id);
+      const history = await openLedger(reader.export());
+      expect(history.commits.at(-1)!.entries).toHaveLength(1);
+      expect(reader.grants.at(-1)?.to).toBe(bob.publicIdentity.id);
+      const bobs = await openDocument(reader.export(), { model: rejecting, identity: bob });
+      expect(bobs.permissions.find((permission) => permission.id === shared)?.canDecrypt).toBe(
+        true,
+      );
+    }
+  },
+);
 
 test("invalid publications and invalid commit shapes cannot populate or replace the lookup", async () => {
   const alice = await createIdentity();

@@ -1,48 +1,42 @@
 import { readFileSync } from "node:fs";
 import { expect, test } from "vite-plus/test";
-import { ed25519, x25519 } from "@noble/curves/ed25519.js";
+import { ed25519 } from "@noble/curves/ed25519.js";
+import { concatBytes } from "@noble/hashes/utils.js";
 import { sha256 } from "@noble/hashes/sha2.js";
-import { base64urlnopad, bech32, hex } from "@scure/base";
+import { base64urlnopad, hex } from "@scure/base";
 import {
   restoreIdentity,
   validatePublicIdentity,
   verify,
-  type PublicIdentity,
+  type PublicIdentityBundle,
 } from "../src/index.js";
 
 const vector = JSON.parse(readFileSync(new URL("vectors.json", import.meta.url), "utf8")).seed as {
   seedHex: string;
-  public: PublicIdentity;
-  x25519SecretHex: string;
-  ageRecipient: string;
-  ageSecretKey: string;
+  public: PublicIdentityBundle;
+  encryptionSecretHex: string;
   rfc8032EmptyMessageSignatureHex: string;
 };
 
 const backup = JSON.stringify({
   format: "ternent-identity",
-  version: "2",
+  version: "4",
   algorithm: "Ed25519",
   createdAt: "2026-01-01T00:00:00.000Z",
   publicKey: vector.public.publicKey,
+  encryptionPublicKey: vector.public.encryptionPublicKey,
   keyId: vector.public.id.slice("identity:".length),
   material: { kind: "seed", seed: base64urlnopad.encode(hex.decode(vector.seedHex)) },
 });
 
-test("a restored seed matches the independent signature and age vectors", async () => {
+test("a restored seed matches the independent signature and hybrid derivation vectors", async () => {
   const identity = await restoreIdentity(backup);
   expect(identity.publicIdentity).toEqual(vector.public);
   const signature = await identity.sign(new Uint8Array());
   expect(hex.encode(signature)).toBe(vector.rfc8032EmptyMessageSignatureHex);
   expect(await verify(vector.public, new Uint8Array(), signature)).toBe(true);
-  await identity.withX25519Secret((secret) => {
-    expect(hex.encode(secret)).toBe(vector.x25519SecretHex);
-    expect(bech32.encode("age", bech32.toWords(x25519.getPublicKey(secret)))).toBe(
-      vector.ageRecipient,
-    );
-    expect(bech32.encode("age-secret-key-", bech32.toWords(secret)).toUpperCase()).toBe(
-      vector.ageSecretKey,
-    );
+  await identity.withEncryptionSecret((secret) => {
+    expect(hex.encode(secret)).toBe(vector.encryptionSecretHex);
   });
 });
 
@@ -62,7 +56,7 @@ test("identity binding, non-canonical, small-order and mixed-order keys fail val
     const publicIdentity = {
       ...vector.public,
       publicKey: base64urlnopad.encode(bytes),
-      id: `identity:${hex.encode(sha256(bytes))}`,
+      id: `identity:${hex.encode(sha256(concatBytes(new TextEncoder().encode("ternent-identity/v3\0"), bytes, base64urlnopad.decode(vector.public.encryptionKeyHash))))}`,
     };
     expect(() => validatePublicIdentity(publicIdentity)).toThrow();
     expect(await verify(publicIdentity, new Uint8Array(), new Uint8Array(64))).toBe(false);

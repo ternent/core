@@ -1,6 +1,19 @@
-import { base64urlnopad, bech32 } from "@scure/base";
-import { decrypt, encrypt } from "@ternent/armour";
-import { validatePublicIdentity, type Identity, type PublicIdentity } from "@ternent/identity";
+import { base64urlnopad } from "@scure/base";
+import {
+  createKey,
+  recipientFor,
+  validateRecipient,
+  decrypt,
+  encrypt,
+  type Recipient,
+} from "@ternent/armour";
+import {
+  validatePublicIdentity,
+  validatePublicIdentityBundle,
+  type Identity,
+  type PublicIdentity,
+  type PublicIdentityBundle,
+} from "@ternent/identity";
 import {
   createLedger,
   createWriter,
@@ -9,11 +22,10 @@ import {
   type History,
   type JsonObject,
 } from "@ternent/ledger";
-import { generateX25519Identity, identityToRecipient } from "age-encryption";
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export type Event = { type: string; data: Json };
-export type PermissionId = `age1${string}`;
+export type PermissionId = Recipient;
 export type Permission = Readonly<{ id: PermissionId; name: string; canDecrypt: boolean }>;
 export type Grant = Readonly<{ entry: string; permission: PermissionId; to: string }>;
 export type Rejection = Readonly<{ commit: string; message: string }>;
@@ -35,8 +47,10 @@ type Application =
   | { op: "encrypted"; permission: PermissionId; ciphertext: string };
 type PermissionRecord = { op: "permission"; name: string; recipient: PermissionId };
 type GrantRecord = { op: "grant"; permission: PermissionId; to: string; ciphertext: string };
-type Record = PermissionRecord | GrantRecord | Application;
+type IdentityRecord = { op: "identity"; identity: PublicIdentityBundle };
+type Record = IdentityRecord | PermissionRecord | GrantRecord | Application;
 type Replay<S> = {
+  identities: Map<string, PublicIdentityBundle>;
   permissions: Map<PermissionId, string>;
   grants: Grant[];
   keys: Map<PermissionId, string>;
@@ -103,7 +117,7 @@ class ConcordDocument<S extends Json> {
     if (permission !== null) this.#key(permission);
     const captured = captureEvent(event);
     const context = Object.freeze({
-      author: this.#identity.publicIdentity,
+      author: validatePublicIdentity(this.#identity.publicIdentity),
       version: this.#model.version,
     });
     const base = this.#draft ? this.#draft.state : this.#replay.state;
@@ -145,8 +159,8 @@ class ConcordDocument<S extends Json> {
       this.#noDraft();
       if (typeof name !== "string" || !name || /\p{Cs}/u.test(name))
         throw new TypeError("A permission needs a nonempty Unicode name");
-      const secret = await generateX25519Identity();
-      const recipient = (await identityToRecipient(secret)) as PermissionId;
+      const secret = await createKey();
+      const recipient = await recipientFor(secret);
       await this.#append([
         { op: "permission", name, recipient },
         await grant(recipient, secret, this.#identity.publicIdentity),
@@ -155,12 +169,23 @@ class ConcordDocument<S extends Json> {
     });
   }
 
-  async grantPermission(permission: PermissionId, identity: PublicIdentity): Promise<void> {
+  async grantPermission(
+    permission: PermissionId,
+    identity: PublicIdentityBundle | string,
+  ): Promise<void> {
     return this.#write(async () => {
       this.#noDraft();
       const secret = this.#key(permission);
-      const target = validatePublicIdentity(identity);
-      await this.#append([await grant(permission, secret, target)]);
+      const target =
+        typeof identity === "string"
+          ? this.#replay.identities.get(identity)
+          : validatePublicIdentityBundle(identity);
+      if (!target) throw new Error("Unknown identity; supply its full public identity");
+      const records: Record[] = [];
+      if (!this.#replay.identities.has(target.id))
+        records.push({ op: "identity", identity: target });
+      records.push(await grant(permission, secret, target));
+      await this.#append(records);
     });
   }
 
@@ -189,12 +214,19 @@ class ConcordDocument<S extends Json> {
   }
 
   async #append(records: Record[]): Promise<void> {
+    const author = this.#identity.publicIdentity;
+    if (
+      !this.#replay.identities.has(author.id) &&
+      !records.some((record) => record.op === "identity" && record.identity.id === author.id)
+    )
+      records = [{ op: "identity", identity: author }, ...records];
     const writer = createWriter(this.#history, this.#identity);
     writer.append(records.map((record) => ({ kind: KIND, payload: record as JsonObject })));
     const history = await writer.commit();
     const commit = history.commits[history.commits.length - 1];
     let replay: Replay<S> = {
       ...this.#replay,
+      identities: new Map(this.#replay.identities),
       permissions: new Map(this.#replay.permissions),
       grants: [...this.#replay.grants],
       keys: new Map(this.#replay.keys),
@@ -227,10 +259,13 @@ export async function createDocument<S extends Json>(input: {
 }): Promise<Document<S>> {
   const model = captureModel(input.model);
   const identity = captureIdentity(input.identity);
-  const declaration = { op: "document", format: 1, model: model.id };
+  const declaration = { op: "document", format: 3, model: model.id };
   const history = await createLedger({
     signer: identity,
-    entries: [{ kind: KIND, payload: declaration }],
+    entries: [
+      { kind: KIND, payload: declaration },
+      { kind: KIND, payload: { op: "identity", identity: identity.publicIdentity } },
+    ],
   });
   return new ConcordDocument(
     model,
@@ -264,16 +299,24 @@ async function replayHistory<S extends Json>(
   const genesis = history.commits[0];
   const declaration = genesis.entries[0]?.payload;
   if (
-    genesis.entries.length !== 1 ||
+    genesis.entries.length !== 2 ||
     genesis.entries[0].kind !== KIND ||
     !hasKeys(declaration, ["op", "format", "model"]) ||
     declaration.op !== "document" ||
-    declaration.format !== 1 ||
+    declaration.format !== 3 ||
     typeof declaration.model !== "string"
   )
-    throw new Error("Not a Concord format 1 document");
+    throw new Error("Not a Concord format 3 document");
   if (declaration.model !== model.id) throw new Error(`Document uses model ${declaration.model}`);
+  const publication = readRecord(genesis.entries[1].payload);
+  if (
+    genesis.entries[1].kind !== KIND ||
+    publication.op !== "identity" ||
+    publication.identity.id !== genesis.proof.signer.id
+  )
+    throw new Error("Genesis must publish its author's public identity");
   const replay: Replay<S> = {
+    identities: new Map([[publication.identity.id, publication.identity]]),
     permissions: new Map(),
     grants: [],
     keys: new Map(keys),
@@ -304,31 +347,63 @@ async function discover<S>(
 ): Promise<Application | undefined> {
   if (commit.entries.some((entry) => entry.kind !== KIND))
     throw new Error("A commit holds only Concord entries");
-  const records = commit.entries.map((entry) => readRecord(entry.payload));
+  const entries = commit.entries.map((entry) => ({
+    record: readRecord(entry.payload),
+    id: entry.id,
+  }));
+  const publications: PublicIdentityBundle[] = [];
+  while (entries[0]?.record.op === "identity")
+    publications.push((entries.shift()!.record as IdentityRecord).identity);
+  const records = entries.map((entry) => entry.record);
   const first = records[0];
-  if (
+  const creatorGrant =
     records.length === 2 &&
     first.op === "permission" &&
     records[1].op === "grant" &&
     records[1].permission === first.recipient &&
-    records[1].to === commit.proof.signer.id
-  ) {
-    if (replay.permissions.has(first.recipient)) throw new Error("Permission already declared");
-    replay.permissions.set(first.recipient, first.name);
-    await recover(records[1], commit.entries[1].id, identity, replay);
-    return undefined;
-  }
-  if (records.length !== 1 || first.op === "permission")
+    records[1].to === commit.proof.signer.id;
+  if (
+    !creatorGrant &&
+    (records.length !== 1 || first.op === "permission" || first.op === "identity")
+  )
     throw new Error(
       "A commit holds one application batch, one grant, or a permission with its creator grant",
     );
-  if (first.op !== "events" && !replay.permissions.has(first.permission))
+  const recipient = creatorGrant
+    ? (records[1] as GrantRecord)
+    : first.op === "grant"
+      ? first
+      : undefined;
+  const ids = new Set<string>();
+  for (const published of publications) {
+    if (
+      ids.has(published.id) ||
+      replay.identities.has(published.id) ||
+      (published.id !== commit.proof.signer.id && published.id !== recipient?.to)
+    )
+      throw new Error("Unexpected public identity publication");
+    ids.add(published.id);
+  }
+  if (!replay.identities.has(commit.proof.signer.id) && !ids.has(commit.proof.signer.id))
+    throw new Error("Author must publish its public identity");
+  if (recipient && !replay.identities.has(recipient.to) && !ids.has(recipient.to))
+    throw new Error("Unknown grant identity");
+  if (first.op === "permission") {
+    if (replay.permissions.has(first.recipient)) throw new Error("Permission already declared");
+  } else if (first.op !== "events" && !replay.permissions.has(first.permission))
     throw new Error("Unknown permission");
-  if (first.op === "grant") {
-    await recover(first, commit.entries[0].id, identity, replay);
+  // Validate the entire commit before adopting any of its public lookup entries.
+  for (const published of publications) replay.identities.set(published.id, published);
+  if (creatorGrant && first.op === "permission") {
+    replay.permissions.set(first.recipient, first.name);
+    await recover(records[1] as GrantRecord, entries[1].id, identity, replay);
     return undefined;
   }
-  return first;
+  if (first.op === "grant") {
+    await recover(first, entries[0].id, identity, replay);
+    return undefined;
+  }
+  return first as Application;
 }
 
 async function recover<S>(
@@ -343,7 +418,7 @@ async function recover<S>(
     const secret = decoder.decode(
       await decrypt(base64urlnopad.decode(record.ciphertext), identity),
     );
-    if ((await identityToRecipient(secret)) === record.permission)
+    if ((await recipientFor(secret)) === record.permission)
       replay.keys.set(record.permission, secret);
   } catch {
     /* A bad candidate cannot replace a valid key or prevent later grants. */
@@ -395,13 +470,15 @@ function reject<S>(replay: Replay<S>, commit: Commit, message: string): void {
 async function grant(
   permission: PermissionId,
   secret: string,
-  to: PublicIdentity,
+  to: PublicIdentityBundle,
 ): Promise<GrantRecord> {
   const ciphertext = base64urlnopad.encode(await encrypt(encoder.encode(secret), [to]));
   return { op: "grant", permission, to: to.id, ciphertext };
 }
 
 function readRecord(value: unknown): Record {
+  if (hasKeys(value, ["op", "identity"]) && value.op === "identity")
+    return { op: "identity", identity: validatePublicIdentityBundle(value.identity) };
   if (
     hasKeys(value, ["op", "name", "recipient"]) &&
     value.op === "permission" &&
@@ -469,10 +546,10 @@ function captureModel<S extends Json>(value: Model<S>): Model<S> {
 
 function captureIdentity(identity: Identity): Identity {
   return Object.freeze({
-    publicIdentity: validatePublicIdentity(identity.publicIdentity),
+    publicIdentity: validatePublicIdentityBundle(identity.publicIdentity),
     sign: identity.sign.bind(identity),
     export: identity.export.bind(identity),
-    withX25519Secret: identity.withX25519Secret.bind(identity),
+    withEncryptionSecret: identity.withEncryptionSecret.bind(identity),
   });
 }
 
@@ -527,14 +604,9 @@ function hasKeys<K extends string>(value: unknown, keys: K[]): value is { [P in 
 }
 
 function isPermissionId(value: unknown): value is PermissionId {
-  if (typeof value !== "string" || !value.startsWith("age1")) return false;
   try {
-    const { prefix, words } = bech32.decode(value as PermissionId);
-    return (
-      prefix === "age" &&
-      bech32.fromWords(words).length === 32 &&
-      bech32.encode(prefix, words) === value
-    );
+    validateRecipient(value);
+    return true;
   } catch {
     return false;
   }

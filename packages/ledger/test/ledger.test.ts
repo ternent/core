@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { expect, test } from "vite-plus/test";
 import { createHash } from "node:crypto";
-import { createIdentity, type Identity } from "@ternent/identity";
+import { createIdentity, validatePublicIdentity, type Identity } from "@ternent/identity";
 import * as api from "../src/index.js";
 import { createLedger, createWriter, openLedger, type History } from "../src/index.js";
 
@@ -26,7 +26,7 @@ test("the public interface is create, open and write", () => {
   expect(Object.keys(api).sort()).toEqual(["createLedger", "createWriter", "openLedger"]);
 });
 
-test("the v2 vector opens with the expected IDs and exports the same bytes", async () => {
+test("the v4 vector opens with the expected IDs and exports the same bytes", async () => {
   const bytes = vectorBytes();
   const history = await openLedger(bytes);
   expect(history.documentId).toBe(vector.expected.documentId);
@@ -40,7 +40,7 @@ test("the v2 vector opens with the expected IDs and exports the same bytes", asy
     })),
   );
   expect(history.export()).toEqual(bytes);
-  expect(bytes.length).toBe(1403);
+  expect(bytes.length).toBe(1535);
 });
 
 test("IDs and signed messages match an independent Node hash of the vector", async () => {
@@ -78,7 +78,7 @@ test("create, write, commit, export and reopen round-trip", async () => {
   expect(genesis.commits).toHaveLength(1);
   expect(next.commits[0]).toBe(genesis.commits[0]);
   expect(next.commits[1].parent).toBe(genesis.head);
-  expect(next.commits[1].proof.signer).toEqual(alice.publicIdentity);
+  expect(next.commits[1].proof.signer).toEqual(validatePublicIdentity(alice.publicIdentity));
 
   const bytes = next.export();
   const reopened = await openLedger(bytes);
@@ -233,16 +233,16 @@ test("a failed commit keeps history and staging, and a retry succeeds", async ()
 
 test("a commit that would pass maxBytes rejects and keeps staging", async () => {
   const alice = await createIdentity();
-  const genesis = await createLedger({ signer: alice, maxBytes: 2000 });
+  const genesis = await createLedger({ signer: alice, maxBytes: 6000 });
   const writer = createWriter(genesis, alice);
-  writer.append({ kind: "a", payload: "x".repeat(2000) });
+  writer.append({ kind: "a", payload: "x".repeat(6000) });
   await expect(writer.commit()).rejects.toThrow(RangeError);
   expect(writer.staged).toHaveLength(1);
   writer.discard();
   writer.append({ kind: "a", payload: "é".repeat(100) });
   const next = await writer.commit();
-  expect(next.export().length).toBeLessThanOrEqual(2000);
-  await expect(openLedger(next.export(), { maxBytes: 2000 })).resolves.toBeDefined();
+  expect(next.export().length).toBeLessThanOrEqual(6000);
+  await expect(openLedger(next.export(), { maxBytes: 6000 })).resolves.toBeDefined();
 });
 
 test("open rejects tampering, broken linkage, non-canonical bytes and other versions", async () => {
@@ -275,6 +275,7 @@ test("open rejects tampering, broken linkage, non-canonical bytes and other vers
   duplicate.commits[1].body.entries[1].nonce = duplicate.commits[1].body.entries[0].nonce;
   await reject(duplicate);
   await reject({ ...doc(), version: 1 });
+  await reject({ ...doc(), version: 2 });
   await reject({ ...doc(), commits: [] });
 
   const canonical = text(vectorBytes());

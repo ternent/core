@@ -10,7 +10,7 @@ export type SealHash = `sha256:${string}`;
 
 export type SealProof = {
   format: "seal";
-  version: 1;
+  version: 3;
   createdAt: string;
   subject: { hash: SealHash };
   signer: PublicIdentity;
@@ -25,18 +25,17 @@ export async function createSealHash(bytes: Uint8Array<ArrayBuffer>): Promise<Se
 }
 
 export async function createSealProof(input: {
-  signer: Pick<Identity, "publicIdentity" | "sign">;
+  signer: { publicIdentity: PublicIdentity; sign: Identity["sign"] };
   subject: { hash: SealHash };
   createdAt?: string;
 }): Promise<SealProof> {
-  const { publicKey, id } = input.signer.publicIdentity;
+  const signer = validatePublicIdentity(input.signer.publicIdentity);
   const hash = input.subject.hash;
   const createdAt = input.createdAt ?? new Date().toISOString();
   if (!isSealHash(hash)) throw new TypeError("Subject hash must be sha256: and 64 lowercase hex");
   if (!isTimestamp(createdAt)) throw new TypeError("createdAt must be a UTC timestamp");
 
-  const signer: PublicIdentity = { version: 1, algorithm: "Ed25519", publicKey, id };
-  const unsigned = { format: "seal", version: 1, createdAt, subject: { hash }, signer } as const;
+  const unsigned = { format: "seal", version: 3, createdAt, subject: { hash }, signer } as const;
   const message = signingMessage(unsigned);
   const signature = await input.signer.sign(message.slice());
   if (!(await verify(signer, message, signature))) {
@@ -55,6 +54,10 @@ export async function verifySealProof(
   try {
     const { signature, signer: claimedSigner, ...unsigned } = readProof(proof);
     claimedHash = unsigned.subject.hash;
+    if (
+      !hasExactKeys(claimedSigner, ["version", "algorithm", "publicKey", "encryptionKeyHash", "id"])
+    )
+      throw new TypeError("Invalid proof signer");
     const signer = validatePublicIdentity(claimedSigner);
     signatureValid = await verify(
       signer,
@@ -68,8 +71,8 @@ export async function verifySealProof(
   return { valid: signatureValid && hashMatch, signatureValid, hashMatch };
 }
 
-// "ternent-seal/v1" || 0x00 || canonical JSON of the unsigned proof. Every value is a
-// fixed-format ASCII string or the integer 1, so building the record with its keys
+// "ternent-seal/v3" || 0x00 || canonical JSON of the unsigned proof. Every value is a
+// fixed-format ASCII string or an integer, so building the record with its keys
 // in UTF-16 order makes JSON.stringify canonical.
 function signingMessage(proof: Omit<SealProof, "signature">): Uint8Array {
   const { createdAt, format, signer, subject, version } = proof;
@@ -78,6 +81,7 @@ function signingMessage(proof: Omit<SealProof, "signature">): Uint8Array {
     format,
     signer: {
       algorithm: signer.algorithm,
+      encryptionKeyHash: signer.encryptionKeyHash,
       id: signer.id,
       publicKey: signer.publicKey,
       version: signer.version,
@@ -85,7 +89,7 @@ function signingMessage(proof: Omit<SealProof, "signature">): Uint8Array {
     subject: { hash: subject.hash },
     version,
   });
-  return new TextEncoder().encode(`ternent-seal/v1\0${canonical}`);
+  return new TextEncoder().encode(`ternent-seal/v3\0${canonical}`);
 }
 
 function readProof(input: unknown): Omit<SealProof, "signer"> & { signer: unknown } {
@@ -95,7 +99,7 @@ function readProof(input: unknown): Omit<SealProof, "signer"> & { signer: unknow
   const { format, version, createdAt, subject, signer, signature } = input;
   if (
     format !== "seal" ||
-    version !== 1 ||
+    version !== 3 ||
     !isTimestamp(createdAt) ||
     !hasExactKeys(subject, ["hash"]) ||
     !isSealHash(subject.hash) ||

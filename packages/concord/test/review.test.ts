@@ -1,5 +1,5 @@
 import { expect, test } from "vite-plus/test";
-import { createIdentity, type Identity } from "@ternent/identity";
+import { createIdentity, validatePublicIdentity, type Identity } from "@ternent/identity";
 import { createWriter, openLedger } from "@ternent/ledger";
 import {
   createDocument,
@@ -121,7 +121,7 @@ test.each([false, true])(
   "author serialization agrees during staging, incremental commits and reopening (encrypted=%s)",
   async (encrypted) => {
     const alice = await createIdentity();
-    const expectedAuthor = JSON.stringify(alice.publicIdentity);
+    const expectedAuthor = JSON.stringify(validatePublicIdentity(alice.publicIdentity));
     const model = defineModel({
       id: "authors",
       version: 1,
@@ -273,7 +273,7 @@ test("create and open capture the model and input identity before yielding", asy
   await opened.commit();
   expect(opened.state).toBe("still original");
   expect((await openLedger(opened.export())).commits.at(-1)?.proof.signer).toEqual(
-    alice.publicIdentity,
+    validatePublicIdentity(alice.publicIdentity),
   );
 });
 
@@ -302,7 +302,7 @@ test("identity fields and callbacks and grant targets are captured before asynch
   const creating = createDocument({ model: values, identity });
   identity.publicIdentity = { ...bob.publicIdentity };
   identity.sign = bob.sign.bind(bob);
-  identity.withX25519Secret = bob.withX25519Secret.bind(bob);
+  identity.withEncryptionSecret = bob.withEncryptionSecret.bind(bob);
   const doc = await creating;
   const permission = await doc.createPermission("records");
   const target = { ...bob.publicIdentity };
@@ -314,7 +314,7 @@ test("identity fields and callbacks and grant targets are captured before asynch
   await doc.commit();
   expect(doc.grants.at(-1)?.to).toBe(bob.publicIdentity.id);
   expect((await openLedger(doc.export())).commits.at(-1)?.proof.signer).toEqual(
-    alice.publicIdentity,
+    validatePublicIdentity(alice.publicIdentity),
   );
   expect((await openDocument(doc.export(), { model: values, identity: bob })).state).toBe(
     "captured",

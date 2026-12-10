@@ -57,10 +57,24 @@ bobs.state; // { notes: { 1: "Plaintext", 2: "Invoice" } }
 bobs.permissions; // [{ id: financial, name: "financial", canDecrypt: true }]
 ```
 
-The permission ID is its native age `age1…` public encryption recipient. Its declaration
+The permission ID is its native age `age1pq1…` public encryption recipient. Its declaration
 is immutable; names are descriptive metadata and need not be unique. Creating a permission
 stores its declaration and a grant to its creator in one signed commit. The creator
 recovers the private key through the same grant mechanism as every other recipient.
+
+Concord stores each full public identity once in signed history and rebuilds its local
+key lookup when opened. Creation publishes the creator; a new author publishes with
+its first write. Opening a document writes nothing. A first grant automatically publishes
+the supplied recipient bundle in the same commit, so the recipient need not join or author
+first. Later grants may use the known identity ID:
+
+```ts
+await doc.grantPermission(financial, bob.publicIdentity.id);
+```
+
+An unknown ID fails with an error asking for the full public identity. Publications bind
+the encryption key to Identity’s compact descriptor; they establish neither key possession
+nor application authority. Profiles remain application-owned data. No service is required.
 
 A grant wraps that private key to one identity with Armour. Later grants unlock historical
 records. Any key holder can issue grants, without approval from a creator or another key
@@ -103,7 +117,7 @@ or application authorization. Armour also supports a passphrase envelope.
 | `state`                                 | Immutable committed state reconstructed from this reader's accepted, readable history        |
 | `draft`                                 | Immutable `{ permission, events, state }` preview, or `null`; plaintext permission is `null` |
 | `createPermission(name)`                | Commit a declaration and creator grant; return the native age recipient                      |
-| `grantPermission(permission, identity)` | Commit a grant of an already held key to a public identity                                   |
+| `grantPermission(permission, identity)` | Commit a grant to a full public bundle or an identity ID in the local lookup                 |
 | `permissions`                           | Detached list of immutable `{ id, name, canDecrypt }` records                                |
 | `grants`                                | Detached list of immutable `{ entry, permission, to }` records                               |
 | `unreadable`                            | Count of encrypted application batch records this reader has no key for                      |
@@ -191,6 +205,9 @@ for inspection. An encrypted version is unknown without its key.
 `initial` and `reduce` must be synchronous, pure and deterministic, including their handling
 of older events. Capturing functions does not freeze changing closures or sandbox application
 code. Reducers receive immutable state and events and a frozen `{ author, version }` context.
+`author` is the compact `PublicIdentity` from the proof: signing key, encryption-key hash
+and identity ID. Staging and replay use the same descriptor; full encryption keys do not
+reach the reducer.
 
 Event data, initial state and reducer results use the same Ledger JSON semantics:
 well-formed Unicode strings and object keys, safe integers excluding negative zero, null,
@@ -208,7 +225,7 @@ A remembered head is needed to detect rollback or withholding. Claimed times are
 timestamps. Rejected signed records remain in history; deletion never erases disclosure.
 
 An unencrypted file reveals the model ID, permission names and native public recipients,
-grant target identity IDs, commit order and links, signer keys, claimed times, and ciphertext
+published full public identities, grant target identity IDs, commit order and links, signer keys, claimed times, and ciphertext
 sizes. Plaintext batch events and versions are visible. Protected event types, values and
 versions require their key; the protecting permission remains visible. Grants encrypt native
 private keys. An outer Armour envelope protects these inner records while still exposing

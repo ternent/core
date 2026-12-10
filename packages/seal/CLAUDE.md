@@ -5,7 +5,7 @@ Node-only code. Keep it that small.
 
 ## What Seal owns
 
-- The proof format and its signing message: `ternent-seal/v1`, a zero byte, then the
+- The proof format and its signing message: `ternent-seal/v3`, a zero byte, then the
   unsigned proof as JSON with keys in UTF-16 order. `test/vectors.json` fixes those
   bytes. A change to them is a new format version, never an edit to the vectors.
 - Nothing else. Identity owns keys, signing and strict verification. Trust in a signer

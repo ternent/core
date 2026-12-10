@@ -1,23 +1,28 @@
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { hmac } from "@noble/hashes/hmac.js";
+import { hkdf } from "@noble/hashes/hkdf.js";
 import { sha256, sha512 } from "@noble/hashes/sha2.js";
 import { concatBytes } from "@noble/hashes/utils.js";
 import { base64urlnopad, hex } from "@scure/base";
 import { generateMnemonic, mnemonicToSeed, validateMnemonic } from "@scure/bip39";
 import { wordlist } from "@scure/bip39/wordlists/english.js";
+import { MLKEM768X25519 } from "@noble/post-quantum/hybrid.js";
 
 export type PublicIdentity = Readonly<{
-  version: 1;
+  version: 3;
   algorithm: "Ed25519";
   publicKey: string;
+  encryptionKeyHash: string;
   id: string;
 }>;
 
+export type PublicIdentityBundle = PublicIdentity & Readonly<{ encryptionPublicKey: string }>;
+
 export interface Identity {
-  readonly publicIdentity: PublicIdentity;
+  readonly publicIdentity: PublicIdentityBundle;
   export(): string;
   sign(bytes: Uint8Array): Promise<Uint8Array>;
-  withX25519Secret<T>(use: (secret: Uint8Array) => T | Promise<T>): Promise<T>;
+  withEncryptionSecret<T>(use: (secret: Uint8Array) => T | Promise<T>): Promise<T>;
 }
 
 // SLIP-0010 hardened path m/101010'/25519'/0'.
@@ -28,19 +33,21 @@ export async function createIdentity(): Promise<Identity> {
 }
 
 export async function restoreIdentity(backup: string): Promise<Identity> {
-  const { format, version, algorithm, createdAt, publicKey, keyId, material } = JSON.parse(backup);
+  const { format, version, algorithm, createdAt, publicKey, encryptionPublicKey, keyId, material } =
+    JSON.parse(backup);
   if (
     format !== "ternent-identity" ||
-    version !== "2" ||
+    version !== "4" ||
     algorithm !== "Ed25519" ||
     typeof createdAt !== "string" ||
     material?.kind !== "seed"
   ) {
-    throw new Error("Not a ternent-identity version 2 backup");
+    throw new Error("Not a ternent-identity version 4 backup");
   }
   const identity = fromSeed(base64urlnopad.decode(material.seed), createdAt);
   if (
     publicKey !== identity.publicIdentity.publicKey ||
+    encryptionPublicKey !== identity.publicIdentity.encryptionPublicKey ||
     `identity:${keyId}` !== identity.publicIdentity.id
   ) {
     throw new Error("Backup public key does not match its seed");
@@ -98,27 +105,62 @@ export async function verify(
 }
 
 export function validatePublicIdentity(input: unknown): PublicIdentity {
-  if (typeof input !== "object" || input === null || Object.keys(input).length !== 4) {
+  if (typeof input !== "object" || input === null) {
     throw new TypeError("Invalid public identity");
   }
-  const { version, algorithm, publicKey, id } = input as Record<string, unknown>;
-  if (version !== 1 || algorithm !== "Ed25519" || typeof publicKey !== "string") {
+  const { version, algorithm, publicKey, encryptionKeyHash, encryptionPublicKey, id } =
+    input as Record<string, unknown>;
+  if (
+    Object.keys(input).length !== (Object.hasOwn(input, "encryptionPublicKey") ? 6 : 5) ||
+    version !== 3 ||
+    algorithm !== "Ed25519" ||
+    typeof publicKey !== "string" ||
+    typeof encryptionKeyHash !== "string"
+  ) {
     throw new TypeError("Invalid public identity");
   }
   const key = base64urlnopad.decode(publicKey);
-  if (!isPrimeOrderPoint(key) || id !== identityId(key)) {
+  const hash = base64urlnopad.decode(encryptionKeyHash);
+  if (!isPrimeOrderPoint(key) || hash.length !== 32 || id !== identityId(key, hash)) {
     throw new TypeError("Invalid public identity");
   }
-  return Object.freeze({ version, algorithm, publicKey, id });
+  if (Object.hasOwn(input, "encryptionPublicKey")) {
+    if (typeof encryptionPublicKey !== "string") throw new TypeError("Invalid encryption key");
+    const encryptionKey = base64urlnopad.decode(encryptionPublicKey);
+    if (
+      encryptionKey.length !== MLKEM768X25519.lengths.publicKey ||
+      base64urlnopad.encode(sha256(encryptionKey)) !== encryptionKeyHash
+    )
+      throw new TypeError("Encryption key does not match its identity");
+  }
+  return Object.freeze({ version, algorithm, publicKey, encryptionKeyHash, id });
+}
+
+export function validatePublicIdentityBundle(input: unknown): PublicIdentityBundle {
+  const bundle = { ...(input as PublicIdentityBundle) };
+  const identity = validatePublicIdentity(bundle);
+  const { encryptionPublicKey } = bundle;
+  if (typeof encryptionPublicKey !== "string") throw new TypeError("Missing encryption key");
+  return Object.freeze({ ...identity, encryptionPublicKey });
 }
 
 function fromSeed(seed: Uint8Array, createdAt: string): Identity {
   const key = ed25519.getPublicKey(seed);
-  const publicIdentity: PublicIdentity = Object.freeze({
-    version: 1,
+  const secret = encryptionSeed(seed);
+  let encryptionKey: Uint8Array;
+  try {
+    encryptionKey = MLKEM768X25519.getPublicKey(secret);
+  } finally {
+    secret.fill(0);
+  }
+  const hash = sha256(encryptionKey);
+  const publicIdentity: PublicIdentityBundle = Object.freeze({
+    version: 3,
     algorithm: "Ed25519",
     publicKey: base64urlnopad.encode(key),
-    id: identityId(key),
+    encryptionPublicKey: base64urlnopad.encode(encryptionKey),
+    encryptionKeyHash: base64urlnopad.encode(hash),
+    id: identityId(key, hash),
   });
   return Object.freeze({
     publicIdentity,
@@ -126,10 +168,11 @@ function fromSeed(seed: Uint8Array, createdAt: string): Identity {
       JSON.stringify(
         {
           format: "ternent-identity",
-          version: "2",
+          version: "4",
           algorithm: "Ed25519",
           createdAt,
           publicKey: publicIdentity.publicKey,
+          encryptionPublicKey: publicIdentity.encryptionPublicKey,
           keyId: publicIdentity.id.slice("identity:".length),
           material: { kind: "seed", seed: base64urlnopad.encode(seed) },
         },
@@ -138,8 +181,8 @@ function fromSeed(seed: Uint8Array, createdAt: string): Identity {
       ),
     // Signing runs before the first await, so later changes to `bytes` cannot alter it.
     sign: async (bytes: Uint8Array) => ed25519.sign(bytes, seed),
-    async withX25519Secret<T>(use: (secret: Uint8Array) => T | Promise<T>): Promise<T> {
-      const secret = ed25519.utils.toMontgomerySecret(seed);
+    async withEncryptionSecret<T>(use: (secret: Uint8Array) => T | Promise<T>): Promise<T> {
+      const secret = encryptionSeed(seed);
       try {
         return await use(secret);
       } finally {
@@ -149,8 +192,19 @@ function fromSeed(seed: Uint8Array, createdAt: string): Identity {
   });
 }
 
-function identityId(publicKey: Uint8Array): string {
-  return `identity:${hex.encode(sha256(publicKey))}`;
+function identityId(publicKey: Uint8Array, encryptionKeyHash: Uint8Array): string {
+  return `identity:${hex.encode(sha256(concatBytes(new TextEncoder().encode("ternent-identity/v3\0"), publicKey, encryptionKeyHash)))}`;
+}
+
+function encryptionSeed(seed: Uint8Array): Uint8Array {
+  // Domain separation keeps the recoverable signing seed out of the encryption scheme.
+  return hkdf(
+    sha256,
+    seed,
+    undefined,
+    new TextEncoder().encode("ternent-identity/encryption/v1"),
+    32,
+  );
 }
 
 function isPrimeOrderPoint(bytes: Uint8Array): boolean {

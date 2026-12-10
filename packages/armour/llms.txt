@@ -2,20 +2,23 @@
 
 > Encrypt and decrypt bytes with age for Ternent identities, groups and passphrases.
 
-Two exports from the package root: `encrypt` and `decrypt`. Type: `Passphrase`.
+Exports: `encrypt`, `decrypt`, `createKey`, `recipientFor`, `validateRecipient`.
+Types: `Passphrase`, `Recipient`.
 Declarations: `dist/index.d.ts`.
 
 ```ts
 import { createIdentity } from "@ternent/identity";
-import { encrypt, decrypt } from "@ternent/armour";
+import { encrypt, decrypt, createKey, recipientFor } from "@ternent/armour";
 
 const alice = await createIdentity();
 const ciphertext = await encrypt(bytes, [alice.publicIdentity]);
 const plaintext = await decrypt(ciphertext, alice);
 
-// Groups: native age X25519 keys, e.g. from age-encryption's generateX25519Identity().
-await encrypt(bytes, [alice.publicIdentity, "age1…"]);
-await decrypt(ciphertext, "AGE-SECRET-KEY-1…");
+// Native hybrid keys for permissions or standalone encryption.
+const secretKey = await createKey();
+const recipient = await recipientFor(secretKey);
+await encrypt(bytes, [alice.publicIdentity, recipient]);
+await decrypt(await encrypt(bytes, [recipient]), secretKey);
 
 // Backups: a nonempty passphrase, used exactly as given.
 const locked = await encrypt(new TextEncoder().encode(alice.export()), { passphrase });
@@ -23,8 +26,13 @@ const locked = await encrypt(new TextEncoder().encode(alice.export()), { passphr
 
 - `encrypt(plaintext, recipients | { passphrase })`; `decrypt(ciphertext, identity | secretKey | { passphrase })`.
   Both take and return `Uint8Array`.
-- Recipient strings must be X25519 `age1…`; secret keys must be `AGE-SECRET-KEY-1…`.
-  Hybrid and plugin keys are rejected.
+- Recipient strings must be canonical hybrid `age1pq1…`; secret keys must be
+  `AGE-SECRET-KEY-PQ-1…`. Classical and plugin keys reject. `validateRecipient` checks
+  the native public encoding; `recipientFor` validates a native secret and derives its recipient.
+- Personal and native keys use ML-KEM-768 + X25519. An identity's encryption public key
+  supplies the recipient; its scoped hybrid secret supplies decryption. Passphrases use scrypt.
+- Personal recipients need the full `PublicIdentityBundle` from `identity.publicIdentity`;
+  a compact proof signer does not carry an encryption key.
 - Failures reject with an ordinary `Error`; there are no error codes.
 - Output is binary. For text, use `armor.encode`/`armor.decode` from `age-encryption`.
 - Bound ciphertext size before decrypting; this is an in-memory API.

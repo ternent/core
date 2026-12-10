@@ -62,14 +62,15 @@ inherited by writers.
 
 ## Format
 
-The document is `{"commits":[…],"format":"ledger","version":2}`, as canonical JSON
-(keys sorted by UTF-16 code units, no whitespace). Each commit is `{ body, proof }`,
-where `body` is `{ parent, nonce, entries, metadata? }`.
+The document is `{"commits":[…],"format":"ledger","version":4}`, as canonical JSON
+(keys sorted by UTF-16 code units, no whitespace). Each commit is `{ body, proof }`.
+Proofs use Seal version 3 with the compact version 3 public identity. Verification
+needs no encryption-key lookup. Only Ledger version 4 is accepted. `body` is `{ parent, nonce, entries, metadata? }`.
 
 ```text
-proof    = Seal proof over UTF8("ledger.commit/2") || 0x00 || body
-commitId = "commit:" + sha256hex(UTF8("ledger.commit-id/2") || 0x00 || proof)
-entryId  = "entry:"  + sha256hex(UTF8("ledger.entry-id/2")  || 0x00 || { author, entry, parent })
+proof    = Seal proof over UTF8("ledger.commit/4") || 0x00 || body
+commitId = "commit:" + sha256hex(UTF8("ledger.commit-id/4") || 0x00 || proof)
+entryId  = "entry:"  + sha256hex(UTF8("ledger.entry-id/4")  || 0x00 || { author, entry, parent })
 ```
 
 Genesis has a null parent and may be empty; every later commit names the previous

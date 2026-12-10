@@ -5,10 +5,10 @@ optional record encryption through reusable native age permissions and grants.
 
 ## Ownership
 
-- Concord owns its closed record shapes, permission declarations, grant/key discovery,
+- Concord owns its closed record shapes, permission declarations, public identity lookup, grant/key discovery,
   readable application replay, staging and atomic local adoption.
 - Identity owns identity validation and signing; Seal and Ledger own signed history,
-  canonical bytes, IDs and verification. Armour and age own encryption and key handling.
+  canonical bytes, IDs and verification. Armour owns native key creation, encoding, recipient checks and encryption through age.
 - The model owns domain validity and application authoring rules. Consumers own document
   access, storage, publication, synchronization and presentation.
 
@@ -17,6 +17,11 @@ optional record encryption through reusable native age permissions and grants.
 - Plaintext is the default. There is one model ID and one state per reader. A permission
   is its native age recipient, not an application space or authority. Names may repeat;
   declarations cannot redefine an existing recipient.
+- Store full public identity bundles once in signed history and derive the lookup on
+  open. Creation publishes its author; new authors publish with their first write.
+  Grants automatically publish missing recipients in the same commit, or resolve known
+  identity IDs locally. Validate all bindings and record shapes before adopting public
+  lookup entries. Opening never writes; publications confer no application authority.
 - Creation records the declaration and creator grant together. The creator recovers its
   key through the same grant path as other identities. Anyone with a key can share it.
   Grants are append-only disclosure; future confidentiality uses another permission.

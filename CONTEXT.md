@@ -5,7 +5,8 @@ portable, signed histories whose application state is rebuilt by replaying them.
 
 ## History
 
-**Identity**: one Ed25519 key pair, created or restored by `@ternent/identity`. Its
+**Identity**: one recoverable private root for Ed25519 signing and ML-KEM-768 + X25519
+hybrid encryption, created or restored by `@ternent/identity`. Its
 `publicIdentity` is safe to share; the private seed leaves only through `export()`.
 
 **Proof**: a Seal signature over a content hash, naming its signer and claimed time.
@@ -45,7 +46,7 @@ never stored, and can be partial. Agreement requires equivalent readable histori
 models; different keys can lead to different states and rejections.
 _Avoid_: projection, snapshot
 
-**Permission**: a reusable native age X25519 encryption capability, identified by its public
+**Permission**: a reusable native age hybrid ML-KEM-768 + X25519 encryption capability, identified by its public
 recipient. Its descriptive name need not be unique. A permission selects record encryption,
 not application structure or writing authority.
 

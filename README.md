@@ -5,7 +5,7 @@ the host owns its data and storage.
 
 | Package                                 | Responsibility                                                   |
 | --------------------------------------- | ---------------------------------------------------------------- |
-| [Identity](packages/identity/README.md) | One Ed25519 identity: create, back up, recover, sign and verify  |
+| [Identity](packages/identity/README.md) | One identity for signing, hybrid encryption and recovery         |
 | [Seal](packages/seal/README.md)         | Detached Ed25519 proofs over a content hash                      |
 | [Armour](packages/armour/README.md)     | age encryption for identities, group keys and passphrases        |
 | [Ledger](packages/ledger/README.md)     | Signed, append-only history of JSON entries, verified on open    |

@@ -5,7 +5,7 @@ history. Keep it that small.
 
 ## What Ledger owns
 
-- The v2 document format, canonical JSON, commit and entry IDs, and verification of a
+- The v4 document format, canonical JSON, commit and entry IDs, and verification of a
   whole history on open. `test/vectors.json` fixes the bytes and IDs. A change to them
   is a new format version.
 - Staging and the writer lifecycle: commit advances the writer, an empty commit

@@ -10,7 +10,7 @@ export type SealHash = `sha256:${string}`;
 
 export type SealProof = {
   format: "seal";
-  version: 3;
+  version: 4;
   createdAt: string;
   subject: { hash: SealHash };
   signer: PublicIdentity;
@@ -35,7 +35,7 @@ export async function createSealProof(input: {
   if (!isSealHash(hash)) throw new TypeError("Subject hash must be sha256: and 64 lowercase hex");
   if (!isTimestamp(createdAt)) throw new TypeError("createdAt must be a UTC timestamp");
 
-  const unsigned = { format: "seal", version: 3, createdAt, subject: { hash }, signer } as const;
+  const unsigned = { format: "seal", version: 4, createdAt, subject: { hash }, signer } as const;
   const message = signingMessage(unsigned);
   const signature = await input.signer.sign(message.slice());
   if (!(await verify(signer, message, signature))) {
@@ -71,7 +71,7 @@ export async function verifySealProof(
   return { valid: signatureValid && hashMatch, signatureValid, hashMatch };
 }
 
-// "ternent-seal/v3" || 0x00 || canonical JSON of the unsigned proof. Every value is a
+// "ternent-seal/v4" || 0x00 || canonical JSON of the unsigned proof. Every value is a
 // fixed-format ASCII string or an integer, so building the record with its keys
 // in UTF-16 order makes JSON.stringify canonical.
 function signingMessage(proof: Omit<SealProof, "signature">): Uint8Array {
@@ -89,7 +89,7 @@ function signingMessage(proof: Omit<SealProof, "signature">): Uint8Array {
     subject: { hash: subject.hash },
     version,
   });
-  return new TextEncoder().encode(`ternent-seal/v3\0${canonical}`);
+  return new TextEncoder().encode(`ternent-seal/v4\0${canonical}`);
 }
 
 function readProof(input: unknown): Omit<SealProof, "signer"> & { signer: unknown } {
@@ -99,7 +99,7 @@ function readProof(input: unknown): Omit<SealProof, "signer"> & { signer: unknow
   const { format, version, createdAt, subject, signer, signature } = input;
   if (
     format !== "seal" ||
-    version !== 3 ||
+    version !== 4 ||
     !isTimestamp(createdAt) ||
     !hasExactKeys(subject, ["hash"]) ||
     !isSealHash(subject.hash) ||

@@ -22,16 +22,16 @@ import {
 const identity = await createIdentity();
 const backup = identity.export(); // JSON with the private seed; the app stores it
 const restored = await restoreIdentity(backup);
-const signature = await identity.sign(bytes); // 64 bytes over exactly `bytes`
+const signature = await identity.sign(bytes); // 3,309 bytes over exactly `bytes`
 const ok = await verify(identity.publicIdentity, bytes, signature);
 ```
 
 - Pass the `Identity` itself to Ledger, Seal and Armour. Do not decode the seed or
   build a second signer.
-- `PublicIdentity` is compact: `{ version: 3, algorithm: "Ed25519", publicKey,
-  encryptionKeyHash, id }`. Signing key and hash are 32 bytes each in canonical
+- `PublicIdentity` is compact: `{ version: 4, algorithm: "ML-DSA-65", publicKey,
+  encryptionKeyHash, id }`. The signing key is 1,952 bytes and the hash is 32 bytes, both in canonical
   unpadded base64url. The hash is SHA-256 of the decoded encryption key; the ID
-  commits to signing key plus hash with the `ternent-identity/v3` domain.
+  commits to signing key plus hash with the `ternent-identity/v4` domain.
 - `identity.publicIdentity` is a full `PublicIdentityBundle`, adding the 1,216-byte
   base64url `encryptionPublicKey`. Armour and first Concord grants need this bundle.
   `validatePublicIdentity` checks a compact descriptor or full bundle and returns only
@@ -39,9 +39,13 @@ const ok = await verify(identity.publicIdentity, bytes, signature);
   key, returning the full bundle. Both throw on invalid input.
 - `verify` never throws; it returns `false` for a bad identity, signature or match.
 - `restoreIdentity`, `recoverIdentity` and `createMnemonicIdentity` reject with an
-  ordinary `Error` on invalid input. Version 4 backups restore both keys from one seed.
+  ordinary `Error` on invalid input. Version 5 backups restore both keys from one seed.
 - `withEncryptionSecret(use)` lends the derived hybrid secret and zeroes it when
   `use` settles. It is not the signing seed. Armour supplies age encoding and encryption.
-- Ed25519 signatures are not post-quantum. See the README for the fixed derivation.
-- Recovery words are opt-in, shown once, and never part of the backup.
+- Signing is fixed pure ML-DSA-65 with fresh randomness and an empty context. A separate
+  HKDF seed derives the signing key; signatures over identical messages can differ.
+  See the README for the fixed derivation.
+- Recovery words are opt-in: `createMnemonicIdentity({ passphrase? })` generates 24
+  words. `recoverIdentity` accepts only valid 24-word phrases. There is no word-count
+  option; recovery words are never part of the backup.
 - Encryption, storage, accounts and two-factor checks belong to the application.

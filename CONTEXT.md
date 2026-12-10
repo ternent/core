@@ -5,7 +5,7 @@ portable, signed histories whose application state is rebuilt by replaying them.
 
 ## History
 
-**Identity**: one recoverable private root for Ed25519 signing and ML-KEM-768 + X25519
+**Identity**: one recoverable private root for ML-DSA-65 signing and ML-KEM-768 + X25519
 hybrid encryption, created or restored by `@ternent/identity`. Its
 `publicIdentity` is safe to share; the private seed leaves only through `export()`.
 

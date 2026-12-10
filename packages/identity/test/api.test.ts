@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
-import { expect, test } from "vite-plus/test";
+import { expect, test, vi } from "vite-plus/test";
 import { base64urlnopad, hex } from "@scure/base";
 import { MLKEM768X25519 } from "@noble/post-quantum/hybrid.js";
+import { entropyToMnemonic } from "@scure/bip39";
+import { wordlist } from "@scure/bip39/wordlists/english.js";
 import * as api from "../src/index.js";
 import {
   createIdentity,
@@ -14,8 +16,7 @@ import {
 } from "../src/index.js";
 
 const vectors = JSON.parse(readFileSync(new URL("vectors.json", import.meta.url), "utf8"));
-const mnemonic =
-  "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+const mnemonic = vectors.mnemonic.phrase;
 
 test("the public interface contains the identity and public validation operations", () => {
   expect(Object.keys(api).sort()).toEqual([
@@ -45,27 +46,27 @@ test("create, export, restore and exact-byte signing use one usable identity", a
   expect(JSON.parse(restored.export())).toEqual(JSON.parse(backup));
   const bytes = new TextEncoder().encode("exact bytes");
   const signature = await identity.sign(bytes);
-  expect(signature).toHaveLength(64);
+  expect(signature).toHaveLength(3309);
   expect(await verify(identity.publicIdentity, bytes, signature)).toBe(true);
   expect(await verify(restored.publicIdentity, bytes, await restored.sign(bytes))).toBe(true);
   expect(await verify(identity.publicIdentity, new Uint8Array([1]), signature)).toBe(false);
+  const repeated = await identity.sign(bytes);
+  expect(repeated).not.toEqual(signature);
+  expect(await verify(identity.publicIdentity, bytes, repeated)).toBe(true);
   expect(await verify((await createIdentity()).publicIdentity, bytes, signature)).toBe(false);
 });
 
-test("the version 4 vector fixes both public keys, identity binding and encryption derivation", async () => {
+test("the version 5 vector fixes both public keys, identity binding and encryption derivation", async () => {
   const identity = await restoreIdentity(JSON.stringify(vectors.backup));
   expect(JSON.parse(identity.export())).toEqual(vectors.backup);
   expect(identity.publicIdentity).toEqual({
-    version: 3,
-    algorithm: "Ed25519",
+    version: 4,
+    algorithm: "ML-DSA-65",
     publicKey: vectors.backup.publicKey,
     encryptionPublicKey: vectors.backup.encryptionPublicKey,
     encryptionKeyHash: vectors.seed.public.encryptionKeyHash,
     id: `identity:${vectors.backup.keyId}`,
   });
-  expect(hex.encode(await identity.sign(new Uint8Array()))).toBe(
-    "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b",
-  );
   expect(
     await verify(
       identity.publicIdentity,
@@ -79,6 +80,20 @@ test("the version 4 vector fixes both public keys, identity binding and encrypti
       identity.publicIdentity.encryptionPublicKey,
     );
   });
+});
+
+test("signing rejects unavailable randomness and remains usable after recovery", async () => {
+  const identity = await createIdentity();
+  const bytes = new Uint8Array([1, 2, 3]);
+  const random = vi.spyOn(crypto, "getRandomValues").mockImplementation(() => {
+    throw new Error("Randomness unavailable");
+  });
+  try {
+    await expect(identity.sign(bytes)).rejects.toThrow("Randomness unavailable");
+  } finally {
+    random.mockRestore();
+  }
+  expect(await verify(identity.publicIdentity, bytes, await identity.sign(bytes))).toBe(true);
 });
 
 test("mutable signing input is captured and temporary secrets are cleared on settlement", async () => {
@@ -122,6 +137,8 @@ test("restore rejects malformed and mismatched backup fields", async () => {
     {},
     { ...vectors.backup, version: "1" },
     { ...vectors.backup, version: "2" },
+    { ...vectors.backup, version: "4" },
+    { ...vectors.backup, algorithm: "Ed25519" },
     { ...vectors.backup, algorithm: "other" },
     { ...vectors.backup, createdAt: 42 },
     { ...vectors.backup, publicKey: other.publicKey },
@@ -137,60 +154,51 @@ test("restore rejects malformed and mismatched backup fields", async () => {
     vectors.backup.material.seed + "=",
     " " + vectors.backup.material.seed,
     base64urlnopad.encode(new Uint8Array(31)),
+    base64urlnopad.encode(new Uint8Array(33)),
   ]) {
     await expect(
       restoreIdentity(JSON.stringify({ ...vectors.backup, material: { kind: "seed", seed } })),
     ).rejects.toThrow();
   }
+  for (const length of [0, 31, 33]) {
+    await expect(
+      restoreIdentity(
+        JSON.stringify({
+          ...vectors.backup,
+          material: { kind: "seed", seed: base64urlnopad.encode(new Uint8Array(length)) },
+        }),
+      ),
+    ).rejects.toThrow("32 bytes");
+  }
   await expect(restoreIdentity("not json")).rejects.toThrow();
 });
 
-test("mnemonic recovery retains the selected derivation path and fixed public keys", async () => {
-  const cases = [
-    [
-      mnemonic,
-      "TREZOR",
-      "6IBjlSqvqPfmXohZXC-oqbjX71wHutV9vvrRtw5VrUE",
-      "u7XruZ6e2gC5owNbLcZEqRFbgD8GPrqjyn-l5-SIz64",
-    ],
-    [
-      "liberty bag shell level tip galaxy glow shrimp cram hood lawsuit error waste zoo wash rough cinnamon firm sister mistake awful seven nurse hawk",
-      "",
-      "E71yH7ReOw9yPR0rACZpa_ZU1D8xotD0uYhv5-bDih0",
-      "GXKurndvf5UYhth7C_uuVjUf84V_17xe0kpIyVS12WI",
-    ],
-    [
-      "legal winner thank year wave sausage worth useful legal winner thank yellow",
-      "",
-      "8gb5_L0cJPiga567IOtUgTydVa_2361Al17RE0v6sfA",
-      "9OLA_8sUT8OZ0ILgUUzjI3Bq_uBKGa9Z5fmAPhf1RmE",
-    ],
-  ];
-  for (const [words, passphrase, publicKey, seed] of cases) {
-    const identity = await recoverIdentity(words, passphrase);
-    expect(identity.publicIdentity.publicKey).toBe(publicKey);
-    expect(JSON.parse(identity.export()).material.seed).toBe(seed);
-    const restored = await restoreIdentity(identity.export());
-    expect(restored.publicIdentity).toEqual(identity.publicIdentity);
-    await restored.withEncryptionSecret((secret) => {
-      expect(base64urlnopad.encode(MLKEM768X25519.getPublicKey(secret))).toBe(
-        identity.publicIdentity.encryptionPublicKey,
-      );
-    });
-  }
-  expect((await recoverIdentity(mnemonic, "TREZOR")).publicIdentity).toEqual(
-    vectors.mnemonic.public,
-  );
-  expect((await recoverIdentity(mnemonic, "different")).publicIdentity).not.toEqual(
-    (await recoverIdentity(mnemonic, "TREZOR")).publicIdentity,
-  );
+test("24-word recovery retains the derivation path, root and encryption keys", async () => {
+  const { phrase, passphrase, rootSeed, public: publicIdentity } = vectors.mnemonic;
+  const identity = await recoverIdentity(phrase, passphrase);
+  expect(identity.publicIdentity).toEqual(publicIdentity);
+  expect(
+    (await recoverIdentity(phrase.replaceAll(" ", "\u3000"), passphrase)).publicIdentity,
+  ).toEqual(publicIdentity);
+  expect(JSON.parse(identity.export()).material.seed).toBe(rootSeed);
+  const restored = await restoreIdentity(identity.export());
+  expect(restored.publicIdentity).toEqual(publicIdentity);
+  await restored.withEncryptionSecret((secret) => {
+    expect(hex.encode(secret)).toBe(vectors.mnemonic.encryptionSecretHex);
+    expect(base64urlnopad.encode(MLKEM768X25519.getPublicKey(secret))).toBe(
+      publicIdentity.encryptionPublicKey,
+    );
+  });
+  expect((await recoverIdentity(phrase, "different")).publicIdentity).not.toEqual(publicIdentity);
 });
 
-test("mnemonic creation defaults to 12 words, supports 24 and exports no recovery phrase", async () => {
-  for (const words of [undefined, 24] as const) {
-    const created = await createMnemonicIdentity({ words, passphrase: "optional" });
-    expect(created.mnemonic.split(" ")).toHaveLength(words ?? 12);
-    expect((await recoverIdentity(created.mnemonic, "optional")).publicIdentity).toEqual(
+test("mnemonic creation always returns 24 words and exports no recovery phrase", async () => {
+  for (const passphrase of ["", "optional"]) {
+    const created = passphrase
+      ? await createMnemonicIdentity({ passphrase })
+      : await createMnemonicIdentity();
+    expect(created.mnemonic.split(" ")).toHaveLength(24);
+    expect((await recoverIdentity(created.mnemonic, passphrase)).publicIdentity).toEqual(
       created.identity.publicIdentity,
     );
     const backup = JSON.parse(created.identity.export());
@@ -198,7 +206,10 @@ test("mnemonic creation defaults to 12 words, supports 24 and exports no recover
     expect(backup.passphrase).toBeUndefined();
   }
   await expect(recoverIdentity("not recovery words")).rejects.toThrow();
-  await expect(createMnemonicIdentity({ words: 18 as 12 })).rejects.toThrow();
+  for (const length of [16, 20, 24, 28]) {
+    const phrase = entropyToMnemonic(new Uint8Array(length), wordlist);
+    await expect(recoverIdentity(phrase)).rejects.toThrow(/24-word/);
+  }
 });
 
 test("validation returns a detached frozen public identity and verification rejects malformed input", async () => {
@@ -223,9 +234,11 @@ test("validation returns a detached frozen public identity and verification reje
   expect(Object.isFrozen(validated)).toBe(true);
   for (const publicIdentity of [null, {}, { ...identity.publicIdentity, id: "wrong" }]) {
     expect(() => validatePublicIdentity(publicIdentity)).toThrow();
-    expect(await verify(publicIdentity as never, new Uint8Array(), new Uint8Array(64))).toBe(false);
+    expect(await verify(publicIdentity as never, new Uint8Array(), new Uint8Array(3309))).toBe(
+      false,
+    );
   }
-  expect(await verify(identity.publicIdentity, new Uint8Array(), new Uint8Array(63))).toBe(false);
+  expect(await verify(identity.publicIdentity, new Uint8Array(), new Uint8Array(3308))).toBe(false);
   await expect(identity.sign("not bytes" as never)).rejects.toThrow();
 });
 
@@ -258,7 +271,7 @@ test("the identity ID binds the signing and hybrid public keys", async () => {
       signature,
     ),
   ).toBe(false);
-  const recovered = await recoverIdentity(mnemonic, "TREZOR");
+  const recovered = await recoverIdentity(mnemonic, vectors.mnemonic.passphrase);
   await recovered.withEncryptionSecret((secret) => {
     expect(hex.encode(secret)).toBe(vectors.mnemonic.encryptionSecretHex);
     expect(base64urlnopad.encode(secret)).not.toBe(JSON.parse(recovered.export()).material.seed);

@@ -1,6 +1,6 @@
 # @ternent/seal
 
-> Detached Ed25519 proofs over SHA-256 content hashes.
+> Detached ML-DSA-65 proofs over SHA-256 content hashes.
 
 Three exports from the package root: `createSealHash`, `createSealProof`, `verifySealProof`.
 Types: `SealProof`, `SealHash`, `SealVerification`. Declarations: `dist/index.d.ts`.
@@ -18,9 +18,9 @@ const { valid } = await verifySealProof(proof, bytes);
 if (!valid || proof.signer.id !== trustedPublisher.id) throw new Error("Untrusted");
 ```
 
-- Only Seal version 3 is accepted. Its signed bytes include the compact public identity
+- Only Seal version 4 is accepted. Its signed bytes include the compact public identity
   with the signing key and encryption-key hash. Verification is self-contained; no full
-  encryption key, lookup or network is needed. Ed25519 signatures remain classical.
+  encryption key, lookup or network is needed. ML-DSA-65 signing uses fresh randomness; repeated signatures can differ.
 - `verifySealProof` never throws; malformed proofs return `valid: false`.
 - `signatureValid` and `hashMatch` are reported separately; `valid` needs both.
 - Seal does not decide trust. Pin the expected signer yourself.

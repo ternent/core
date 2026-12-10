@@ -45,7 +45,7 @@ test("grants publish a new recipient atomically and reuse the local lookup after
   expect(
     history.commits.every((commit) => !Object.hasOwn(commit.proof.signer, "encryptionPublicKey")),
   ).toBe(true);
-  expect(JSON.stringify(history.commits.at(-1)!.proof.signer).length).toBeLessThan(260);
+  expect(JSON.stringify(history.commits.at(-1)!.proof.signer).length).toBe(2802);
   const reopened = await openDocument(doc.export(), { model, identity: alice });
   await reopened.grantPermission(permission, bob.publicIdentity.id);
   expect((await openLedger(reopened.export())).commits.at(-1)!.entries).toHaveLength(1);

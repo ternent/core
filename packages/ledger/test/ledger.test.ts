@@ -26,7 +26,7 @@ test("the public interface is create, open and write", () => {
   expect(Object.keys(api).sort()).toEqual(["createLedger", "createWriter", "openLedger"]);
 });
 
-test("the v4 vector opens with the expected IDs and exports the same bytes", async () => {
+test("the v5 vector opens with the expected IDs and exports the same bytes", async () => {
   const bytes = vectorBytes();
   const history = await openLedger(bytes);
   expect(history.documentId).toBe(vector.expected.documentId);
@@ -40,7 +40,7 @@ test("the v4 vector opens with the expected IDs and exports the same bytes", asy
     })),
   );
   expect(history.export()).toEqual(bytes);
-  expect(bytes.length).toBe(1535);
+  expect(bytes.length).toBe(15311);
 });
 
 test("IDs and signed messages match an independent Node hash of the vector", async () => {
@@ -233,16 +233,16 @@ test("a failed commit keeps history and staging, and a retry succeeds", async ()
 
 test("a commit that would pass maxBytes rejects and keeps staging", async () => {
   const alice = await createIdentity();
-  const genesis = await createLedger({ signer: alice, maxBytes: 6000 });
+  const genesis = await createLedger({ signer: alice, maxBytes: 20000 });
   const writer = createWriter(genesis, alice);
-  writer.append({ kind: "a", payload: "x".repeat(6000) });
+  writer.append({ kind: "a", payload: "x".repeat(20000) });
   await expect(writer.commit()).rejects.toThrow(RangeError);
   expect(writer.staged).toHaveLength(1);
   writer.discard();
   writer.append({ kind: "a", payload: "é".repeat(100) });
   const next = await writer.commit();
-  expect(next.export().length).toBeLessThanOrEqual(6000);
-  await expect(openLedger(next.export(), { maxBytes: 6000 })).resolves.toBeDefined();
+  expect(next.export().length).toBeLessThanOrEqual(20000);
+  await expect(openLedger(next.export(), { maxBytes: 20000 })).resolves.toBeDefined();
 });
 
 test("open rejects tampering, broken linkage, non-canonical bytes and other versions", async () => {

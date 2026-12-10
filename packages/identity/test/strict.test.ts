@@ -1,76 +1,74 @@
 import { readFileSync } from "node:fs";
 import { expect, test } from "vite-plus/test";
-import { ed25519 } from "@noble/curves/ed25519.js";
+import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 import { concatBytes } from "@noble/hashes/utils.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { base64urlnopad, hex } from "@scure/base";
-import {
-  restoreIdentity,
-  validatePublicIdentity,
-  verify,
-  type PublicIdentityBundle,
-} from "../src/index.js";
+import { validatePublicIdentity, verify, type PublicIdentity } from "../src/index.js";
 
-const vector = JSON.parse(readFileSync(new URL("vectors.json", import.meta.url), "utf8")).seed as {
+const vector = JSON.parse(readFileSync(new URL("ml-dsa-vector.json", import.meta.url), "utf8")) as {
   seedHex: string;
-  public: PublicIdentityBundle;
-  encryptionSecretHex: string;
-  rfc8032EmptyMessageSignatureHex: string;
+  publicKeyHex: string;
+  messageHex: string;
+  signatureHex: string;
 };
-
-const backup = JSON.stringify({
-  format: "ternent-identity",
-  version: "4",
-  algorithm: "Ed25519",
-  createdAt: "2026-01-01T00:00:00.000Z",
-  publicKey: vector.public.publicKey,
-  encryptionPublicKey: vector.public.encryptionPublicKey,
-  keyId: vector.public.id.slice("identity:".length),
-  material: { kind: "seed", seed: base64urlnopad.encode(hex.decode(vector.seedHex)) },
+const publicKey = hex.decode(vector.publicKeyHex);
+const encryptionKeyHash = new Uint8Array(32);
+const descriptor = (key: Uint8Array): PublicIdentity => ({
+  version: 4,
+  algorithm: "ML-DSA-65",
+  publicKey: base64urlnopad.encode(key),
+  encryptionKeyHash: base64urlnopad.encode(encryptionKeyHash),
+  id: `identity:${hex.encode(sha256(concatBytes(new TextEncoder().encode("ternent-identity/v4\0"), key, encryptionKeyHash)))}`,
 });
 
-test("a restored seed matches the independent signature and hybrid derivation vectors", async () => {
-  const identity = await restoreIdentity(backup);
-  expect(identity.publicIdentity).toEqual(vector.public);
-  const signature = await identity.sign(new Uint8Array());
-  expect(hex.encode(signature)).toBe(vector.rfc8032EmptyMessageSignatureHex);
-  expect(await verify(vector.public, new Uint8Array(), signature)).toBe(true);
-  await identity.withEncryptionSecret((secret) => {
-    expect(hex.encode(secret)).toBe(vector.encryptionSecretHex);
-  });
+test("ML-DSA-65 key generation and pure verification match the independent vector", async () => {
+  const keys = ml_dsa65.keygen(hex.decode(vector.seedHex));
+  expect(hex.encode(keys.publicKey)).toBe(vector.publicKeyHex);
+  expect(
+    await verify(
+      descriptor(publicKey),
+      hex.decode(vector.messageHex),
+      hex.decode(vector.signatureHex),
+    ),
+  ).toBe(true);
 });
 
-test("identity binding, non-canonical, small-order and mixed-order keys fail validation", async () => {
-  expect(() =>
-    validatePublicIdentity({ ...vector.public, id: `identity:${"0".repeat(64)}` }),
-  ).toThrow();
-  const mixed = ed25519.Point.BASE.add(
-    ed25519.Point.fromBytes(hex.decode(`ec${"ff".repeat(30)}7f`), false),
-  ).toBytes();
-  for (const bytes of [
-    new Uint8Array(32),
-    hex.decode(`01${"00".repeat(31)}`),
-    hex.decode(`ed${"ff".repeat(30)}7f`),
-    mixed,
+test("public keys need the exact length, canonical encoding and identity binding", async () => {
+  for (const length of [0, 32, 1951, 1953]) {
+    const identity = descriptor(new Uint8Array(length));
+    expect(() => validatePublicIdentity(identity)).toThrow();
+    expect(await verify(identity, new Uint8Array(), new Uint8Array(3309))).toBe(false);
+  }
+  const identity = descriptor(publicKey);
+  for (const changed of [
+    { ...identity, publicKey: identity.publicKey + "=" },
+    { ...identity, publicKey: " " + identity.publicKey },
+    { ...identity, id: `identity:${"0".repeat(64)}` },
+    { ...identity, algorithm: "Ed25519" },
+    { ...identity, version: 3 },
   ]) {
-    const publicIdentity = {
-      ...vector.public,
-      publicKey: base64urlnopad.encode(bytes),
-      id: `identity:${hex.encode(sha256(concatBytes(new TextEncoder().encode("ternent-identity/v3\0"), bytes, base64urlnopad.decode(vector.public.encryptionKeyHash))))}`,
-    };
-    expect(() => validatePublicIdentity(publicIdentity)).toThrow();
-    expect(await verify(publicIdentity, new Uint8Array(), new Uint8Array(64))).toBe(false);
+    expect(() => validatePublicIdentity(changed)).toThrow();
+    expect(await verify(changed as PublicIdentity, new Uint8Array(), new Uint8Array(3309))).toBe(
+      false,
+    );
   }
 });
 
-test("signature R and S are strictly validated", async () => {
-  const signature = hex.decode(vector.rfc8032EmptyMessageSignatureHex);
-  const smallR = signature.slice();
-  smallR.fill(0, 0, 32);
-  smallR[0] = 1;
-  const badS = signature.slice();
-  badS.fill(255, 32);
-  for (const invalid of [smallR, badS]) {
-    expect(await verify(vector.public, new Uint8Array(), invalid)).toBe(false);
-  }
+test("malformed signatures and changed messages return false", async () => {
+  const message = hex.decode(vector.messageHex);
+  const signature = hex.decode(vector.signatureHex);
+  const changed = signature.slice();
+  changed[100] ^= 1;
+  for (const invalid of [
+    signature.subarray(0, -1),
+    concatBytes(signature, new Uint8Array(1)),
+    new Uint8Array(3309),
+    new Uint8Array(3309).fill(255),
+    changed,
+  ])
+    expect(await verify(descriptor(publicKey), message, invalid)).toBe(false);
+  expect(
+    await verify(descriptor(publicKey), concatBytes(message, new Uint8Array([1])), signature),
+  ).toBe(false);
 });

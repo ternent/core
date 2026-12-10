@@ -10,6 +10,7 @@ import {
   createMnemonicIdentity,
   recoverIdentity,
   restoreIdentity,
+  verify,
 } from "@ternent/identity";
 import { Encrypter, generateX25519Identity, identityToRecipient } from "age-encryption";
 import * as api from "../src/index.js";
@@ -186,7 +187,6 @@ test("native hybrid keys round-trip and classical or mixed recipients reject", a
 
 test("one backup or recovery phrase restores personal hybrid decryption", async () => {
   const { identity, mnemonic } = await createMnemonicIdentity({
-    words: 24,
     passphrase: "recovery",
   });
   const plaintext = utf8("recoverable");
@@ -197,7 +197,9 @@ test("one backup or recovery phrase restores personal hybrid decryption", async 
   ]) {
     expect(recovered.publicIdentity).toEqual(identity.publicIdentity);
     expect(await decrypt(ciphertext, recovered)).toEqual(plaintext);
-    expect(await recovered.sign(plaintext)).toEqual(await identity.sign(plaintext));
+    expect(await verify(identity.publicIdentity, plaintext, await recovered.sign(plaintext))).toBe(
+      true,
+    );
   }
   await expect(decrypt(ciphertext, await recoverIdentity(mnemonic, "wrong"))).rejects.toThrow();
 });

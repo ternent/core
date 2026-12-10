@@ -2,7 +2,7 @@
 
 [Agent interface guide](llms.txt): public imports, examples and contracts.
 
-A detached Ed25519 proof over a content hash. Identity supplies the signer.
+A detached ML-DSA-65 proof over a content hash. Identity supplies the signer.
 
 ```ts
 import { createSealHash, createSealProof, verifySealProof } from "@ternent/seal";
@@ -33,12 +33,12 @@ text, hash its UTF-8 bytes, line endings included.
 ```json
 {
   "format": "seal",
-  "version": 3,
+  "version": 4,
   "createdAt": "2026-11-26T12:00:00.000Z",
   "subject": { "hash": "sha256:e3b0c442…b855" },
   "signer": {
-    "version": 3,
-    "algorithm": "Ed25519",
+    "version": 4,
+    "algorithm": "ML-DSA-65",
     "publicKey": "…",
     "encryptionKeyHash": "…",
     "id": "identity:…"
@@ -47,12 +47,14 @@ text, hash its UTF-8 bytes, line endings included.
 }
 ```
 
-The signature covers `UTF8("ternent-seal/v3") || 0x00 || JSON` of every field except
+The signature covers `UTF8("ternent-seal/v4") || 0x00 || JSON` of every field except
 `signature`, with object keys in UTF-16 order and no whitespace. Verification accepts
 exactly these fields, a millisecond UTC `createdAt` and canonical unpadded base64url.
 The compact public identity, including the SHA-256 hash of its hybrid encryption key,
 is signed. Verification needs no full encryption key, key lookup or network access. Only
-version 3 proofs are accepted. Ed25519 signatures are not post-quantum.
+version 4 proofs are accepted. Signatures use pure ML-DSA-65 with fresh randomness.
+A complete proof is approximately 7,400 bytes before compression, including its signing
+public key and signature.
 `createdAt` is the signer's claim, not evidence of time.
 
 License: ISC.

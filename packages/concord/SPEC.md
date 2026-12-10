@@ -15,9 +15,13 @@ Working decision, 2026-12-10: "implement the compact identities and local key lo
 in PR #36, with automatic key publication when granting." SaaS integration and signing
 migration are outside this format.
 
+Working decision, 2026-12-10: "ML-DSA-65, 24 words only, same single identity."
+Signing uses Identity version 4, backup version 5 and Seal version 4. Concord record
+format 3 and its public key publication/replay rules apply unchanged.
+
 ## Container and records
 
-The sole container is Ledger version 4, including its canonical bytes, signed commit
+The sole container is Ledger version 5, including its canonical bytes, signed commit
 bodies, entry identifiers, authors and claimed times. Concord does not repeat those fields
 in payloads. Entry kind is `"concord"`; payload objects have exactly the fields below.
 Extra fields, unknown operations and malformed shapes reject their commit.
@@ -37,7 +41,7 @@ records, followed by exactly one application batch, one grant, or a permission d
 and its creator grant. In the pair, the grant names the declared recipient and addresses
 the commit signer. A batch contains at least one event and has one visibility scope.
 
-A public identity record is Identity's validated full version 3 bundle, including the
+A public identity record is Identity's validated full version 4 bundle, including the
 hybrid encryption key. Its decoded key must match the compact encryption-key hash and ID.
 Publications may name only the commit author or grant recipient, occur once per identity,
 and cannot repeat or replace an earlier publication. Both author and grant recipient must

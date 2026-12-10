@@ -1,7 +1,7 @@
 {
   "name": "@ternent/identity",
   "version": "0.8.0",
-  "description": "One Ed25519 identity for the Ternent libraries",
+  "description": "One recoverable signing and encryption identity for the Ternent libraries",
   "license": "ISC",
   "repository": {
     "type": "git",
@@ -37,7 +37,6 @@
     "check": "pnpm --filter @ternent/identity... run build && pnpm run fmt:check && pnpm run lint && pnpm run typecheck && pnpm run test && pnpm run check:artifact"
   },
   "dependencies": {
-    "@noble/curves": "2.4.0",
     "@noble/hashes": "2.4.0",
     "@noble/post-quantum": "0.5.4",
     "@scure/base": "2.4.0",

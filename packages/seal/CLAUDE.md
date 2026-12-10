@@ -5,7 +5,7 @@ Node-only code. Keep it that small.
 
 ## What Seal owns
 
-- The proof format and its signing message: `ternent-seal/v3`, a zero byte, then the
+- The proof format and its signing message: `ternent-seal/v4`, a zero byte, then the
   unsigned proof as JSON with keys in UTF-16 order. `test/vectors.json` fixes those
   bytes. A change to them is a new format version, never an edit to the vectors.
 - Nothing else. Identity owns keys, signing and strict verification. Trust in a signer
@@ -16,9 +16,8 @@ Node-only code. Keep it that small.
 
 - Validate untrusted input once, where it enters: `readProof` for proofs, Identity's
   `verify` for signatures. Don't re-check values that already passed.
-- Use the dependencies' own checks. Noble's strict mode and Identity's validation
-  already reject bad points, scalars and encodings; Scure's base64url rejects
-  non-canonical text.
+- Use the dependencies' own checks. Identity validates key lengths, encodings and
+  binding; Noble verifies ML-DSA signatures. Scure's base64url rejects non-canonical text.
 - Read every input field synchronously, before the first `await`, so a caller can't
   change it mid-operation. Pass the signer a copy of the message and check its
   signature against the original.

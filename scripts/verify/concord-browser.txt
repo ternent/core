@@ -3,6 +3,7 @@ import { createSealHash, createSealProof, verifySealProof } from "@ternent/seal"
 import { decrypt, encrypt } from "@ternent/armour";
 import { createLedger, createWriter, openLedger } from "@ternent/ledger";
 import { createDocument, defineModel, openDocument } from "@ternent/concord";
+import { createSolidAdapter } from "@ternent/concord/adapters/solid";
 
 type Notes = { notes: { [id: string]: string } };
 
@@ -62,6 +63,20 @@ export async function proveConcord(): Promise<void> {
   const envelope = await encrypt(bobs.export(), [bob.publicIdentity]);
   const unlocked = await openDocument(await decrypt(envelope, bob), { model: notes, identity: bob });
   check(unlocked.head === bobs.head && unlocked.state.notes["2"] === "hello browser", "whole-document Armour");
+
+  let stored: Uint8Array | undefined;
+  const storage = createSolidAdapter({ fetch: async (input, init) => {
+    const request = new Request(input, init);
+    if (request.method === "PUT") {
+      check(request.headers.get("If-None-Match") === "*", "create-only Solid write");
+      stored = new Uint8Array(await request.arrayBuffer());
+      return new Response(null, { status: 201, headers: { ETag: '"saved"' } });
+    }
+    return new Response(stored ? new Uint8Array(stored) : null, { headers: { ETag: '"saved"' } });
+  } });
+  await storage.push("https://pod.example/notes.json", bobs.export(), { revision: null });
+  const pulled = await storage.pull("https://pod.example/notes.json");
+  check(pulled.revision === '"saved"' && (await openDocument(pulled.bytes, { model: notes, identity: bob })).head === bobs.head, "Solid adapter");
 
   const output = document.createElement("output");
   output.id = "concord-proof";

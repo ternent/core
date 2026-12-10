@@ -5,6 +5,7 @@ import { createSealHash, createSealProof, verifySealProof } from "@ternent/seal"
 import { decrypt, encrypt } from "@ternent/armour";
 import { createLedger, createWriter, openLedger } from "@ternent/ledger";
 import { createDocument, defineModel, openDocument } from "@ternent/concord";
+import { createSolidAdapter, SolidStorageError } from "@ternent/concord/adapters/solid";
 
 const bytes = (text) => new TextEncoder().encode(text);
 
@@ -100,4 +101,22 @@ assert.equal(unlocked.head, bobs.head);
 assert.deepEqual(unlocked.state, bobs.state);
 assert.equal(unlocked.unreadable, bobs.unreadable);
 
-console.log(`All five installed libraries and their saved vectors pass on ${process.version}`);
+let storedBytes;
+let storedRevision = null;
+const storage = createSolidAdapter({ fetch: async (_url, init) => {
+  if (init.method === "GET") return new Response(storedBytes, { headers: { ETag: storedRevision } });
+  const headers = new Headers(init.headers);
+  if (headers.get("If-None-Match") === "*" && storedBytes) return new Response(null, { status: 412 });
+  if (headers.has("If-Match") && headers.get("If-Match") !== storedRevision) return new Response(null, { status: 412 });
+  storedBytes = new Uint8Array(init.body);
+  storedRevision = '"saved"';
+  return new Response(null, { status: 201, headers: { ETag: storedRevision } });
+} });
+await storage.push("https://pod.example/notes.json", bobs.export(), { revision: null });
+const remote = await storage.pull("https://pod.example/notes.json");
+assert.deepEqual(remote.bytes, bobs.export());
+assert.equal((await openDocument(remote.bytes, { model: notes, identity: bob })).head, bobs.head);
+await assert.rejects(storage.push("https://pod.example/notes.json", bobs.export(), { revision: null }), (error) => error instanceof SolidStorageError && error.status === 412);
+await storage.push("https://pod.example/notes.json", bobs.export(), { revision: remote.revision });
+
+console.log(`All five installed libraries, their saved vectors and the Solid adapter pass on ${process.version}`);

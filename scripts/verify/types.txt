@@ -1,6 +1,6 @@
 import { createIdentity, type PublicIdentity } from "@ternent/identity";
 import { createSealHash, createSealProof, type SealProof } from "@ternent/seal";
-import { encrypt } from "@ternent/armour";
+import { encrypt, createKey, recipientFor, validateRecipient, type Recipient } from "@ternent/armour";
 import { createLedger, type History } from "@ternent/ledger";
 import { createDocument, defineModel, type PermissionId } from "@ternent/concord";
 import { createSolidAdapter, SolidStorageError, type SolidAdapter, type SolidSnapshot, type SolidWrite } from "@ternent/concord/adapters/solid";
@@ -24,7 +24,11 @@ const proof: SealProof = await createSealProof({
 });
 // @ts-expect-error a subject hash has the sha256: prefix.
 await createSealProof({ signer: alice, subject: { hash: "abc" } });
-await encrypt(new Uint8Array(), [publicIdentity, "age1..."]);
+const recipient: Recipient = validateRecipient(await recipientFor(await createKey()));
+await encrypt(new Uint8Array(), [publicIdentity, recipient]);
+const encryptionPublicKey: string = publicIdentity.encryptionPublicKey;
+// @ts-expect-error the old X25519 hook is not part of the hybrid identity.
+await alice.withX25519Secret(() => undefined);
 // @ts-expect-error Armour takes bytes, not text.
 await encrypt("text", [publicIdentity]);
 const history: History = await createLedger({ signer: alice });

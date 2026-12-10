@@ -1,13 +1,32 @@
-import { ed25519 } from "@noble/curves/ed25519.js";
 import { base64urlnopad, bech32 } from "@scure/base";
 import { validatePublicIdentity, type Identity, type PublicIdentity } from "@ternent/identity";
-import { Decrypter, Encrypter } from "age-encryption";
+import { Decrypter, Encrypter, generateHybridIdentity, identityToRecipient } from "age-encryption";
 
 export type Passphrase = { passphrase: string };
+export type Recipient = `age1pq1${string}`;
 
-// age's own parsers also accept hybrid and plugin keys; Armour takes X25519 only.
-const X25519_RECIPIENT = /^age1[02-9ac-hj-np-z]{58}$/;
-const X25519_SECRET_KEY = /^AGE-SECRET-KEY-1[02-9AC-HJ-NP-Z]{58}$/;
+export async function createKey(): Promise<string> {
+  return generateHybridIdentity();
+}
+
+export async function recipientFor(secretKey: string): Promise<Recipient> {
+  if (!secretKey.startsWith("AGE-SECRET-KEY-PQ-1"))
+    throw new TypeError("Expected an age hybrid secret key");
+  return validateRecipient(await identityToRecipient(secretKey));
+}
+
+export function validateRecipient(value: unknown): Recipient {
+  if (typeof value !== "string" || !value.startsWith("age1pq1"))
+    throw new TypeError("Expected an age hybrid recipient");
+  const { prefix, words } = bech32.decode(value, false);
+  if (
+    prefix !== "age1pq" ||
+    bech32.fromWords(words).length !== 1216 ||
+    bech32.encode(prefix, words, false) !== value
+  )
+    throw new TypeError("Expected a canonical age hybrid recipient");
+  return value as Recipient;
+}
 
 export async function encrypt(
   plaintext: Uint8Array,
@@ -33,7 +52,8 @@ export async function decrypt(
   const bytes = copyBytes(ciphertext);
   const decrypter = new Decrypter();
   if (typeof key === "string") {
-    if (!X25519_SECRET_KEY.test(key)) throw new TypeError("Expected an age X25519 secret key");
+    if (!key.startsWith("AGE-SECRET-KEY-PQ-1"))
+      throw new TypeError("Expected an age hybrid secret key");
     decrypter.addIdentity(key);
     return decrypter.decrypt(bytes);
   }
@@ -41,13 +61,13 @@ export async function decrypt(
     decrypter.addPassphrase(readPassphrase(key));
     return decrypter.decrypt(bytes);
   }
-  if (typeof key?.withX25519Secret !== "function") {
+  if (typeof key?.withEncryptionSecret !== "function") {
     throw new TypeError("Decrypt needs an Identity, an age secret key or a passphrase");
   }
-  return key.withX25519Secret((secret) => {
+  return key.withEncryptionSecret((secret) => {
     const words = bech32.toWords(secret);
     try {
-      decrypter.addIdentity(bech32.encode("age-secret-key-", words).toUpperCase());
+      decrypter.addIdentity(bech32.encode("age-secret-key-pq-", words).toUpperCase());
     } finally {
       words.fill(0);
     }
@@ -57,11 +77,10 @@ export async function decrypt(
 
 function toRecipient(recipient: PublicIdentity | string): string {
   if (typeof recipient === "string") {
-    if (!X25519_RECIPIENT.test(recipient)) throw new TypeError("Expected an age X25519 recipient");
-    return recipient;
+    return validateRecipient(recipient);
   }
-  const publicKey = base64urlnopad.decode(validatePublicIdentity(recipient).publicKey);
-  return bech32.encode("age", bech32.toWords(ed25519.utils.toMontgomery(publicKey)));
+  const publicKey = base64urlnopad.decode(validatePublicIdentity(recipient).encryptionPublicKey);
+  return bech32.encode("age1pq", bech32.toWords(publicKey), false);
 }
 
 function isPassphrase(value: unknown): value is Passphrase {

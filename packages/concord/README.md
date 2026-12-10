@@ -57,7 +57,7 @@ bobs.state; // { notes: { 1: "Plaintext", 2: "Invoice" } }
 bobs.permissions; // [{ id: financial, name: "financial", canDecrypt: true }]
 ```
 
-The permission ID is its native age `age1…` public encryption recipient. Its declaration
+The permission ID is its native age `age1pq1…` public encryption recipient. Its declaration
 is immutable; names are descriptive metadata and need not be unique. Creating a permission
 stores its declaration and a grant to its creator in one signed commit. The creator
 recovers the private key through the same grant mechanism as every other recipient.

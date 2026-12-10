@@ -1,5 +1,12 @@
-import { base64urlnopad, bech32 } from "@scure/base";
-import { decrypt, encrypt } from "@ternent/armour";
+import { base64urlnopad } from "@scure/base";
+import {
+  createKey,
+  recipientFor,
+  validateRecipient,
+  decrypt,
+  encrypt,
+  type Recipient,
+} from "@ternent/armour";
 import { validatePublicIdentity, type Identity, type PublicIdentity } from "@ternent/identity";
 import {
   createLedger,
@@ -9,11 +16,10 @@ import {
   type History,
   type JsonObject,
 } from "@ternent/ledger";
-import { generateX25519Identity, identityToRecipient } from "age-encryption";
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export type Event = { type: string; data: Json };
-export type PermissionId = `age1${string}`;
+export type PermissionId = Recipient;
 export type Permission = Readonly<{ id: PermissionId; name: string; canDecrypt: boolean }>;
 export type Grant = Readonly<{ entry: string; permission: PermissionId; to: string }>;
 export type Rejection = Readonly<{ commit: string; message: string }>;
@@ -145,8 +151,8 @@ class ConcordDocument<S extends Json> {
       this.#noDraft();
       if (typeof name !== "string" || !name || /\p{Cs}/u.test(name))
         throw new TypeError("A permission needs a nonempty Unicode name");
-      const secret = await generateX25519Identity();
-      const recipient = (await identityToRecipient(secret)) as PermissionId;
+      const secret = await createKey();
+      const recipient = await recipientFor(secret);
       await this.#append([
         { op: "permission", name, recipient },
         await grant(recipient, secret, this.#identity.publicIdentity),
@@ -227,7 +233,7 @@ export async function createDocument<S extends Json>(input: {
 }): Promise<Document<S>> {
   const model = captureModel(input.model);
   const identity = captureIdentity(input.identity);
-  const declaration = { op: "document", format: 1, model: model.id };
+  const declaration = { op: "document", format: 2, model: model.id };
   const history = await createLedger({
     signer: identity,
     entries: [{ kind: KIND, payload: declaration }],
@@ -268,10 +274,10 @@ async function replayHistory<S extends Json>(
     genesis.entries[0].kind !== KIND ||
     !hasKeys(declaration, ["op", "format", "model"]) ||
     declaration.op !== "document" ||
-    declaration.format !== 1 ||
+    declaration.format !== 2 ||
     typeof declaration.model !== "string"
   )
-    throw new Error("Not a Concord format 1 document");
+    throw new Error("Not a Concord format 2 document");
   if (declaration.model !== model.id) throw new Error(`Document uses model ${declaration.model}`);
   const replay: Replay<S> = {
     permissions: new Map(),
@@ -343,7 +349,7 @@ async function recover<S>(
     const secret = decoder.decode(
       await decrypt(base64urlnopad.decode(record.ciphertext), identity),
     );
-    if ((await identityToRecipient(secret)) === record.permission)
+    if ((await recipientFor(secret)) === record.permission)
       replay.keys.set(record.permission, secret);
   } catch {
     /* A bad candidate cannot replace a valid key or prevent later grants. */
@@ -472,7 +478,7 @@ function captureIdentity(identity: Identity): Identity {
     publicIdentity: validatePublicIdentity(identity.publicIdentity),
     sign: identity.sign.bind(identity),
     export: identity.export.bind(identity),
-    withX25519Secret: identity.withX25519Secret.bind(identity),
+    withEncryptionSecret: identity.withEncryptionSecret.bind(identity),
   });
 }
 
@@ -527,14 +533,9 @@ function hasKeys<K extends string>(value: unknown, keys: K[]): value is { [P in 
 }
 
 function isPermissionId(value: unknown): value is PermissionId {
-  if (typeof value !== "string" || !value.startsWith("age1")) return false;
   try {
-    const { prefix, words } = bech32.decode(value as PermissionId);
-    return (
-      prefix === "age" &&
-      bech32.fromWords(words).length === 32 &&
-      bech32.encode(prefix, words) === value
-    );
+    validateRecipient(value);
+    return true;
   } catch {
     return false;
   }

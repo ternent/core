@@ -16,10 +16,11 @@ async function rfc8032Identity(): Promise<Identity> {
   return restoreIdentity(
     JSON.stringify({
       format: "ternent-identity",
-      version: "2",
+      version: "3",
       algorithm: "Ed25519",
       createdAt: "2026-01-01T00:00:00.000Z",
       publicKey: signer.publicKey,
+      encryptionPublicKey: signer.encryptionPublicKey,
       keyId: signer.id.slice("identity:".length),
       material: { kind: "seed", seed: base64urlnopad.encode(hex.decode(vectors.rfc8032.seedHex)) },
     }),
@@ -34,7 +35,7 @@ test("createSealHash is lowercase SHA-256 with a sha256: prefix", async () => {
   expect(await createSealHash(new Uint8Array())).toBe(vectors.rfc8032.proof.subject.hash);
 });
 
-test("authoring reproduces the fixed RFC 8032 vector byte for byte", async () => {
+test("authoring reproduces the fixed proof vector byte for byte", async () => {
   const identity = await rfc8032Identity();
   const { createdAt, subject } = vectors.rfc8032.proof;
   const proof = await createSealProof({ signer: identity, subject, createdAt });
@@ -49,10 +50,10 @@ test("authoring reproduces the fixed RFC 8032 vector byte for byte", async () =>
 test("the signing message matches the Ledger vector regardless of signer field order", async () => {
   for (const { subjectUtf8, signatureMessageUtf8, proof } of vectors.ledger) {
     expect(await verifySealProof(proof, utf8(subjectUtf8))).toMatchObject({ valid: true });
-    const { publicKey, id, algorithm, version } = proof.signer;
+    const { publicKey, encryptionPublicKey, id, algorithm, version } = proof.signer;
     const signed: Uint8Array[] = [];
     const recorder = {
-      publicIdentity: { id, publicKey, algorithm, version },
+      publicIdentity: { id, publicKey, encryptionPublicKey, algorithm, version },
       sign: async (bytes: Uint8Array) => {
         signed.push(bytes.slice());
         return base64urlnopad.decode(proof.signature);
@@ -80,6 +81,12 @@ test("tampering with any signed field or the bytes fails the matching check", as
     [{ ...proof, createdAt: "2026-11-26T12:00:01.000Z" }, bytes, false, true],
     [{ ...proof, signer: other }, bytes, false, true],
     [{ ...proof, signer: { ...proof.signer, id: other.id } }, bytes, false, true],
+    [
+      { ...proof, signer: { ...proof.signer, encryptionPublicKey: other.encryptionPublicKey } },
+      bytes,
+      false,
+      true,
+    ],
     [{ ...proof, signature: base64urlnopad.encode(flipped) }, bytes, false, true],
   ];
   for (const [input, data, signatureValid, hashMatch] of cases) {
@@ -96,7 +103,7 @@ test("malformed proofs verify as invalid without throwing", async () => {
     {},
     unsigned,
     { ...proof, extra: true },
-    { ...proof, version: 2 },
+    { ...proof, version: 1 },
     { ...proof, format: "other" },
     { ...proof, createdAt: "2026-11-26T12:00:00Z" },
     { ...proof, createdAt: "2026-02-30T12:00:00.000Z" },
@@ -128,6 +135,7 @@ test("authoring captures inputs at call time and gives the signer a copy", async
   });
   subject.hash = `sha256:${"0".repeat(64)}`;
   publicIdentity.publicKey = "changed";
+  publicIdentity.encryptionPublicKey = "changed";
   const proof = await pending;
   expect(proof.signer).toEqual(identity.publicIdentity);
   expect((await verifySealProof(proof, bytes)).valid).toBe(true);

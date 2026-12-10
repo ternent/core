@@ -1,15 +1,18 @@
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { hmac } from "@noble/hashes/hmac.js";
+import { hkdf } from "@noble/hashes/hkdf.js";
 import { sha256, sha512 } from "@noble/hashes/sha2.js";
 import { concatBytes } from "@noble/hashes/utils.js";
 import { base64urlnopad, hex } from "@scure/base";
 import { generateMnemonic, mnemonicToSeed, validateMnemonic } from "@scure/bip39";
 import { wordlist } from "@scure/bip39/wordlists/english.js";
+import { MLKEM768X25519 } from "@noble/post-quantum/hybrid.js";
 
 export type PublicIdentity = Readonly<{
-  version: 1;
+  version: 2;
   algorithm: "Ed25519";
   publicKey: string;
+  encryptionPublicKey: string;
   id: string;
 }>;
 
@@ -17,7 +20,7 @@ export interface Identity {
   readonly publicIdentity: PublicIdentity;
   export(): string;
   sign(bytes: Uint8Array): Promise<Uint8Array>;
-  withX25519Secret<T>(use: (secret: Uint8Array) => T | Promise<T>): Promise<T>;
+  withEncryptionSecret<T>(use: (secret: Uint8Array) => T | Promise<T>): Promise<T>;
 }
 
 // SLIP-0010 hardened path m/101010'/25519'/0'.
@@ -28,19 +31,21 @@ export async function createIdentity(): Promise<Identity> {
 }
 
 export async function restoreIdentity(backup: string): Promise<Identity> {
-  const { format, version, algorithm, createdAt, publicKey, keyId, material } = JSON.parse(backup);
+  const { format, version, algorithm, createdAt, publicKey, encryptionPublicKey, keyId, material } =
+    JSON.parse(backup);
   if (
     format !== "ternent-identity" ||
-    version !== "2" ||
+    version !== "3" ||
     algorithm !== "Ed25519" ||
     typeof createdAt !== "string" ||
     material?.kind !== "seed"
   ) {
-    throw new Error("Not a ternent-identity version 2 backup");
+    throw new Error("Not a ternent-identity version 3 backup");
   }
   const identity = fromSeed(base64urlnopad.decode(material.seed), createdAt);
   if (
     publicKey !== identity.publicIdentity.publicKey ||
+    encryptionPublicKey !== identity.publicIdentity.encryptionPublicKey ||
     `identity:${keyId}` !== identity.publicIdentity.id
   ) {
     throw new Error("Backup public key does not match its seed");
@@ -98,27 +103,48 @@ export async function verify(
 }
 
 export function validatePublicIdentity(input: unknown): PublicIdentity {
-  if (typeof input !== "object" || input === null || Object.keys(input).length !== 4) {
+  if (typeof input !== "object" || input === null || Object.keys(input).length !== 5) {
     throw new TypeError("Invalid public identity");
   }
-  const { version, algorithm, publicKey, id } = input as Record<string, unknown>;
-  if (version !== 1 || algorithm !== "Ed25519" || typeof publicKey !== "string") {
+  const { version, algorithm, publicKey, encryptionPublicKey, id } = input as Record<
+    string,
+    unknown
+  >;
+  if (
+    version !== 2 ||
+    algorithm !== "Ed25519" ||
+    typeof publicKey !== "string" ||
+    typeof encryptionPublicKey !== "string"
+  ) {
     throw new TypeError("Invalid public identity");
   }
   const key = base64urlnopad.decode(publicKey);
-  if (!isPrimeOrderPoint(key) || id !== identityId(key)) {
+  const encryptionKey = base64urlnopad.decode(encryptionPublicKey);
+  if (
+    !isPrimeOrderPoint(key) ||
+    encryptionKey.length !== MLKEM768X25519.lengths.publicKey ||
+    id !== identityId(key, encryptionKey)
+  ) {
     throw new TypeError("Invalid public identity");
   }
-  return Object.freeze({ version, algorithm, publicKey, id });
+  return Object.freeze({ version, algorithm, publicKey, encryptionPublicKey, id });
 }
 
 function fromSeed(seed: Uint8Array, createdAt: string): Identity {
   const key = ed25519.getPublicKey(seed);
+  const secret = encryptionSeed(seed);
+  let encryptionKey: Uint8Array;
+  try {
+    encryptionKey = MLKEM768X25519.getPublicKey(secret);
+  } finally {
+    secret.fill(0);
+  }
   const publicIdentity: PublicIdentity = Object.freeze({
-    version: 1,
+    version: 2,
     algorithm: "Ed25519",
     publicKey: base64urlnopad.encode(key),
-    id: identityId(key),
+    encryptionPublicKey: base64urlnopad.encode(encryptionKey),
+    id: identityId(key, encryptionKey),
   });
   return Object.freeze({
     publicIdentity,
@@ -126,10 +152,11 @@ function fromSeed(seed: Uint8Array, createdAt: string): Identity {
       JSON.stringify(
         {
           format: "ternent-identity",
-          version: "2",
+          version: "3",
           algorithm: "Ed25519",
           createdAt,
           publicKey: publicIdentity.publicKey,
+          encryptionPublicKey: publicIdentity.encryptionPublicKey,
           keyId: publicIdentity.id.slice("identity:".length),
           material: { kind: "seed", seed: base64urlnopad.encode(seed) },
         },
@@ -138,8 +165,8 @@ function fromSeed(seed: Uint8Array, createdAt: string): Identity {
       ),
     // Signing runs before the first await, so later changes to `bytes` cannot alter it.
     sign: async (bytes: Uint8Array) => ed25519.sign(bytes, seed),
-    async withX25519Secret<T>(use: (secret: Uint8Array) => T | Promise<T>): Promise<T> {
-      const secret = ed25519.utils.toMontgomerySecret(seed);
+    async withEncryptionSecret<T>(use: (secret: Uint8Array) => T | Promise<T>): Promise<T> {
+      const secret = encryptionSeed(seed);
       try {
         return await use(secret);
       } finally {
@@ -149,8 +176,19 @@ function fromSeed(seed: Uint8Array, createdAt: string): Identity {
   });
 }
 
-function identityId(publicKey: Uint8Array): string {
-  return `identity:${hex.encode(sha256(publicKey))}`;
+function identityId(publicKey: Uint8Array, encryptionPublicKey: Uint8Array): string {
+  return `identity:${hex.encode(sha256(concatBytes(new TextEncoder().encode("ternent-identity/v2\0"), publicKey, encryptionPublicKey)))}`;
+}
+
+function encryptionSeed(seed: Uint8Array): Uint8Array {
+  // Domain separation keeps the recoverable signing seed out of the encryption scheme.
+  return hkdf(
+    sha256,
+    seed,
+    undefined,
+    new TextEncoder().encode("ternent-identity/encryption/v1"),
+    32,
+  );
 }
 
 function isPrimeOrderPoint(bytes: Uint8Array): boolean {

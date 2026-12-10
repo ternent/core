@@ -27,6 +27,7 @@ const entries = reopened.commits.flatMap((commit) => commit.entries);
 - `writer.commit()` rejects if nothing is staged, and on failure keeps the staged entries.
   Don't call `append`, `discard` or `commit` while a commit is pending; they throw.
 - Decide in your app whether a signer may write. Ledger only proves who signed.
+- Only Ledger version 3 is accepted, with Seal version 2 proofs and complete version 2 identities.
 - `openLedger` accepts only canonical bytes from `export()`. Store and send those bytes as-is.
 - One limit: `maxBytes` (default 16 MiB) on `createLedger` and `openLedger`.
 - Values must be JSON with safe integers only: no floats, `undefined`, `Date` or class instances.

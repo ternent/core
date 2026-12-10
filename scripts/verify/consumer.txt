@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createIdentity, recoverIdentity, restoreIdentity, verify } from "@ternent/identity";
 import { createSealHash, createSealProof, verifySealProof } from "@ternent/seal";
-import { decrypt, encrypt } from "@ternent/armour";
+import { createKey, recipientFor, validateRecipient, decrypt, encrypt } from "@ternent/armour";
 import { createLedger, createWriter, openLedger } from "@ternent/ledger";
 import { createDocument, defineModel, openDocument } from "@ternent/concord";
 import { createSolidAdapter, SolidStorageError } from "@ternent/concord/adapters/solid";
@@ -21,6 +21,12 @@ assert.equal((await recoverIdentity(words, "TREZOR")).publicIdentity.publicKey, 
 const proof = await createSealProof({ signer: alice, subject: { hash: await createSealHash(bytes("artifact")) } });
 assert.deepEqual(await verifySealProof(proof, bytes("artifact")), { valid: true, signatureValid: true, hashMatch: true });
 assert.equal((await verifySealProof(proof, bytes("other"))).hashMatch, false);
+
+const nativeKey = await createKey();
+const nativeRecipient = validateRecipient(await recipientFor(nativeKey));
+assert.ok(nativeRecipient.startsWith("age1pq1"));
+assert.deepEqual(await decrypt(await encrypt(bytes("native hybrid"), [nativeRecipient]), nativeKey), bytes("native hybrid"));
+assert.throws(() => validateRecipient("age1mp0q0mpzkzkcs9fhct6y6e3drg2re7psc4av5sc9mpw84y8kkchq6r9kjp"));
 
 const bob = await createIdentity();
 const ciphertext = await encrypt(bytes("shared"), [alice.publicIdentity, bob.publicIdentity]);

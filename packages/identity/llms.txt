@@ -1,6 +1,6 @@
 # @ternent/identity
 
-> One Ed25519 identity: create, back up, restore, recover from words, sign and verify.
+> One recoverable signing and hybrid encryption identity: create, back up, restore, recover from words, sign and verify.
 
 All exports come from the package root. Declarations: `dist/index.d.ts`.
 [Public README](https://github.com/ternent/core/blob/main/packages/identity/README.md).
@@ -26,13 +26,15 @@ const ok = await verify(identity.publicIdentity, bytes, signature);
 
 - Pass the `Identity` itself to Ledger, Seal and Armour. Do not decode the seed or
   build a second signer.
-- `PublicIdentity` is `{ version: 1, algorithm: "Ed25519", publicKey, id }` with a
-  base64url key and `id = "identity:" + hex(sha256(publicKey))`. It is safe to put
-  in documents. Check untrusted values with `validatePublicIdentity` (throws).
+- `PublicIdentity` is `{ version: 2, algorithm: "Ed25519", publicKey, encryptionPublicKey, id }`.
+  Keys are unpadded base64url: 32 signing bytes and 1,216 hybrid encryption bytes. The ID
+  commits to both keys with the `ternent-identity/v2` domain; validate untrusted records
+  with `validatePublicIdentity` (throws).
 - `verify` never throws; it returns `false` for a bad identity, signature or match.
 - `restoreIdentity`, `recoverIdentity` and `createMnemonicIdentity` reject with an
-  ordinary `Error` on invalid input.
-- `withX25519Secret(use)` lends a temporary X25519 secret for decryption and zeroes
-  it after `use` settles. Do not retain it.
+  ordinary `Error` on invalid input. Version 3 backups restore both keys from one seed.
+- `withEncryptionSecret(use)` lends the derived hybrid secret and zeroes it when
+  `use` settles. It is not the signing seed. Armour supplies age encoding and encryption.
+- Ed25519 signatures are not post-quantum. See the README for the fixed derivation.
 - Recovery words are opt-in, shown once, and never part of the backup.
 - Encryption, storage, accounts and two-factor checks belong to the application.

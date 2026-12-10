@@ -302,7 +302,7 @@ test("identity fields and callbacks and grant targets are captured before asynch
   const creating = createDocument({ model: values, identity });
   identity.publicIdentity = { ...bob.publicIdentity };
   identity.sign = bob.sign.bind(bob);
-  identity.withX25519Secret = bob.withX25519Secret.bind(bob);
+  identity.withEncryptionSecret = bob.withEncryptionSecret.bind(bob);
   const doc = await creating;
   const permission = await doc.createPermission("records");
   const target = { ...bob.publicIdentity };

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { expect, test, vi } from "vite-plus/test";
 import { base64urlnopad } from "@scure/base";
-import { decrypt, encrypt } from "@ternent/armour";
+import { createKey, recipientFor, decrypt, encrypt } from "@ternent/armour";
 import {
   createIdentity,
   restoreIdentity,
@@ -9,7 +9,6 @@ import {
   type PublicIdentity,
 } from "@ternent/identity";
 import { createLedger, createWriter, openLedger, type JsonObject } from "@ternent/ledger";
-import { generateX25519Identity, identityToRecipient } from "age-encryption";
 import * as api from "../src/index.js";
 import {
   createDocument,
@@ -147,7 +146,7 @@ test("plaintext needs no permissions and any identity can author when the model 
   expect(ledger.commits.at(-1)?.proof.signer).toEqual(bob.publicIdentity);
   expect(ledger.commits[0].entries[0].payload).toEqual({
     op: "document",
-    format: 1,
+    format: 2,
     model: "notes",
   });
   await agrees(bobs, notes, bob);
@@ -277,7 +276,7 @@ test("bad, unrelated, mislabelled and duplicate grants do not poison a later wor
   doc.stage(put("protected", "secret"), { permission });
   await doc.commit();
   const secret = await secretOf(doc.export(), alice, permission);
-  const unrelated = await generateX25519Identity();
+  const unrelated = await createKey();
   let document = doc.export();
   const records = [
     { op: "grant", permission, to: bob.publicIdentity.id, ciphertext: "not age" },
@@ -441,7 +440,7 @@ test("unreadable encrypted versions make no compatibility claim, while a histori
 test("closed records reject extra fields, unknown permissions and unrelated entry kinds without changing accepted state", async () => {
   const { alice } = await people();
   const doc = await createDocument({ model: notes, identity: alice });
-  const permission = (await identityToRecipient(await generateX25519Identity())) as PermissionId;
+  const permission = (await recipientFor(await createKey())) as PermissionId;
   const records: JsonObject[][] = [
     [{ op: "events", version: 1, events: [], extra: true }],
     [{ op: "events", version: 0, events: [put("x", "bad")] }],
@@ -504,10 +503,24 @@ test("Ledger verifies the document and Armour independently decrypts grants and 
   doc.stage(put("secret", "content"), { permission });
   await doc.commit();
   const secret = await secretOf(doc.export(), alice, permission);
-  expect(await identityToRecipient(secret)).toBe(permission);
+  expect(await recipientFor(secret)).toBe(permission);
   const record = (await openLedger(doc.export())).commits.at(-1)!.entries[0].payload as {
     ciphertext: string;
   };
+  expect(
+    new TextDecoder().decode(base64urlnopad.decode(record.ciphertext)).includes("mlkem768x25519"),
+  ).toBe(true);
+  for (const commit of (await openLedger(doc.export())).commits) {
+    for (const entry of commit.entries) {
+      const grant = entry.payload as { op: string; ciphertext?: string };
+      if (grant.op === "grant")
+        expect(
+          new TextDecoder()
+            .decode(base64urlnopad.decode(grant.ciphertext!))
+            .includes("mlkem768x25519"),
+        ).toBe(true);
+    }
+  }
   expect(
     JSON.parse(
       new TextDecoder().decode(await decrypt(base64urlnopad.decode(record.ciphertext), secret)),
@@ -525,6 +538,22 @@ test("Ledger verifies the document and Armour independently decrypts grants and 
     identity: bob,
   });
   expect(outsider.unreadable).toBe(1);
+});
+
+test("classical permission declarations cannot enter the hybrid document", async () => {
+  const { alice } = await people();
+  const doc = await createDocument({ model: notes, identity: alice });
+  const recipient = "age1mp0q0mpzkzkcs9fhct6y6e3drg2re7psc4av5sc9mpw84y8kkchq6r9kjp";
+  const document = await forge(doc.export(), alice, [
+    { op: "permission", name: "classical", recipient },
+    { op: "grant", permission: recipient, to: alice.publicIdentity.id, ciphertext: "" },
+  ]);
+  const opened = await openDocument(document, { model: notes, identity: alice });
+  expect(opened.permissions).toEqual([]);
+  expect(opened.grants).toEqual([]);
+  expect(opened.rejected).toEqual([
+    expect.objectContaining({ message: "Malformed Concord record" }),
+  ]);
 });
 
 test("the raw document reveals permission names, recipients and grant targets but not protected values", async () => {
@@ -559,13 +588,13 @@ test("tampering, an unrelated Ledger and obsolete declarations do not open", asy
   const declarations: (JsonObject | null)[] = [
     null,
     { op: "create", group: "old", model: "notes", version: 1 },
-    { op: "document", format: 2, model: "notes" },
+    { op: "document", format: 1, model: "notes" },
     { op: "document", format: 1, model: "notes", extra: true },
   ];
   for (const payload of declarations) {
     const history = await createLedger({ signer: alice, entries: [{ kind: "concord", payload }] });
     await expect(openDocument(history.export(), { model: notes, identity: alice })).rejects.toThrow(
-      /format 1/,
+      /format 2/,
     );
   }
 });
@@ -717,9 +746,9 @@ test("permission creation adopts nothing when its creator grant cannot be recove
   let unlocked = false;
   const identity: Identity = {
     ...alice,
-    withX25519Secret: (use) => {
+    withEncryptionSecret: (use) => {
       if (!unlocked) throw new Error("Decryption unavailable");
-      return alice.withX25519Secret(use);
+      return alice.withEncryptionSecret(use);
     },
   };
   const doc = await createDocument({ model: notes, identity });

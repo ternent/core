@@ -5,18 +5,29 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vite-plus/test";
 import { base64urlnopad } from "@scure/base";
-import { createIdentity, restoreIdentity } from "@ternent/identity";
-import { Encrypter } from "age-encryption";
+import {
+  createIdentity,
+  createMnemonicIdentity,
+  recoverIdentity,
+  restoreIdentity,
+} from "@ternent/identity";
+import { Encrypter, generateX25519Identity, identityToRecipient } from "age-encryption";
 import * as api from "../src/index.js";
-import { decrypt, encrypt } from "../src/index.js";
+import { createKey, recipientFor, validateRecipient, decrypt, encrypt } from "../src/index.js";
 
 const vectors = JSON.parse(readFileSync(new URL("vectors.json", import.meta.url), "utf8"));
 const utf8 = (text: string) => new TextEncoder().encode(text);
 const owner = () => restoreIdentity(JSON.stringify(vectors.owner));
 const { recipient: groupRecipient, secretKey: groupSecretKey } = vectors.group;
 
-test("the public interface is encrypt and decrypt", () => {
-  expect(Object.keys(api).sort()).toEqual(["decrypt", "encrypt"]);
+test("the public interface is encryption and native key operations", () => {
+  expect(Object.keys(api).sort()).toEqual([
+    "createKey",
+    "decrypt",
+    "encrypt",
+    "recipientFor",
+    "validateRecipient",
+  ]);
 });
 
 test("saved native-age ciphertext decrypts with the owner identity and the group key", async () => {
@@ -151,4 +162,41 @@ test("the native age CLI and Armour read each other's ciphertext", async () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("native hybrid keys round-trip and classical or mixed recipients reject", async () => {
+  const key = await createKey();
+  const recipient = await recipientFor(key);
+  expect(recipient.startsWith("age1pq1")).toBe(true);
+  expect(validateRecipient(recipient)).toBe(recipient);
+  const ciphertext = await encrypt(utf8("hybrid"), [recipient]);
+  expect(await decrypt(ciphertext, key)).toEqual(utf8("hybrid"));
+  const classical = await generateX25519Identity();
+  const oldRecipient = await identityToRecipient(classical);
+  expect(() => validateRecipient(oldRecipient)).toThrow();
+  await expect(recipientFor(classical)).rejects.toThrow();
+  await expect(decrypt(ciphertext, classical)).rejects.toThrow();
+  await expect(encrypt(utf8("x"), [oldRecipient])).rejects.toThrow();
+  await expect(encrypt(utf8("x"), [recipient, oldRecipient])).rejects.toThrow();
+  for (const invalid of [recipient.toUpperCase(), recipient + "q", recipient.slice(0, -1), null]) {
+    expect(() => validateRecipient(invalid)).toThrow();
+  }
+});
+
+test("one backup or recovery phrase restores personal hybrid decryption", async () => {
+  const { identity, mnemonic } = await createMnemonicIdentity({
+    words: 24,
+    passphrase: "recovery",
+  });
+  const plaintext = utf8("recoverable");
+  const ciphertext = await encrypt(plaintext, [identity.publicIdentity]);
+  for (const recovered of [
+    await restoreIdentity(identity.export()),
+    await recoverIdentity(mnemonic, "recovery"),
+  ]) {
+    expect(recovered.publicIdentity).toEqual(identity.publicIdentity);
+    expect(await decrypt(ciphertext, recovered)).toEqual(plaintext);
+    expect(await recovered.sign(plaintext)).toEqual(await identity.sign(plaintext));
+  }
+  await expect(decrypt(ciphertext, await recoverIdentity(mnemonic, "wrong"))).rejects.toThrow();
 });

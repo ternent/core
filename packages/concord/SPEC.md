@@ -1,4 +1,4 @@
-# Concord format 1
+# Concord format 2
 
 Working decision, 2026-11-28: "Proceed with one application state, reusable encryption
 capabilities and append-only grants." Permission names are descriptive metadata and need
@@ -6,16 +6,21 @@ not be unique. A permission's native age recipient is its identifier. Local encr
 staging requires that permission's private key for validation and replay, independently
 of application authoring policy.
 
+Working decision, 2026-12-10: encryption uses age ML-KEM-768 + X25519 hybrid keys
+through Armour, including native key generation and recipient checks. There is one
+recoverable personal identity. This format is a clean break; no legacy reader or migration
+adapter is provided. Permission identifiers remain the complete native age recipients.
+
 ## Container and records
 
-The sole container is Ledger version 2, including its canonical bytes, signed commit
+The sole container is Ledger version 3, including its canonical bytes, signed commit
 bodies, entry identifiers, authors and claimed times. Concord does not repeat those fields
 in payloads. Entry kind is `"concord"`; payload objects have exactly the fields below.
 Extra fields, unknown operations and malformed shapes reject their commit.
 
 | Operation              | Exact payload fields                                                            |
 | ---------------------- | ------------------------------------------------------------------------------- |
-| Document declaration   | `{ op: "document", format: 1, model: string }`                                  |
+| Document declaration   | `{ op: "document", format: 2, model: string }`                                  |
 | Permission declaration | `{ op: "permission", name: string, recipient: PermissionId }`                   |
 | Grant                  | `{ op: "grant", permission: PermissionId, to: IdentityId, ciphertext: string }` |
 | Plaintext batch        | `{ op: "events", version: positiveSafeInteger, events: Event[] }`               |
@@ -27,16 +32,17 @@ declaration followed by its creator grant. In the pair, the grant names the decl
 recipient and addresses the commit signer. System records and application batches do not
 mix. A batch contains at least one event and has one visibility scope.
 
-A `PermissionId` is a canonical lowercase age X25519 recipient: Bech32 `age` with 32 bytes.
+A `PermissionId` is a canonical lowercase age hybrid ML-KEM-768 + X25519 recipient:
+Bech32 `age1pq` with 1,216 bytes, without the 90-character limit.
 It identifies the key itself; there is no separately mutable recipient mapping. `name` is a
 nonempty Unicode string and is not unique. A second declaration of an existing recipient
 rejects the entire later commit, even if the name is identical. Grants and encrypted batches
 must refer to a permission declared earlier in signed order.
 
 `IdentityId` is Identity's `identity:` followed by 64 lowercase hex digits. Grant ciphertext
-is binary age encoded as unpadded base64url; its plaintext is the UTF-8 native age X25519
-secret-key string. It is wrapped through Armour to the supplied public identity. An
-addressed identity ID is metadata, not proof of successful decryption.
+is binary age encoded as unpadded base64url; its plaintext is the UTF-8 native hybrid
+`AGE-SECRET-KEY-PQ-1…` string. Personal and permission keys both use hybrid encryption.
+The secret is wrapped through Armour to the supplied public identity. An addressed identity ID is metadata, not proof of successful decryption.
 
 Encrypted application plaintext is UTF-8 JSON with exactly `{ version, events }`; its age
 ciphertext uses the same transport encoding. Events have exactly `{ type, data }`. Data and

@@ -1,6 +1,6 @@
 {
   "name": "@ternent/ledger",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "A signed, append-only history of JSON entries",
   "license": "ISC",
   "repository": {

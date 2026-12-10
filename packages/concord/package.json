@@ -1,6 +1,6 @@
 {
   "name": "@ternent/concord",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Portable, verifiable application databases with optional record encryption",
   "license": "ISC",
   "repository": {

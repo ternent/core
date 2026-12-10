@@ -4,9 +4,10 @@ import { base64urlnopad } from "@scure/base";
 import { createKey, recipientFor, decrypt, encrypt } from "@ternent/armour";
 import {
   createIdentity,
+  validatePublicIdentity,
   restoreIdentity,
   type Identity,
-  type PublicIdentity,
+  type PublicIdentityBundle,
 } from "@ternent/identity";
 import { createLedger, createWriter, openLedger, type JsonObject } from "@ternent/ledger";
 import * as api from "../src/index.js";
@@ -52,11 +53,22 @@ async function forge(
   payloads: JsonObject[],
   kind = "concord",
 ) {
-  const writer = createWriter(await openLedger(document), signer);
+  const history = await openLedger(document);
+  const writer = createWriter(history, signer);
+  if (
+    !history.commits.some((commit) =>
+      commit.entries.some(
+        (entry) =>
+          (entry.payload as { op?: string; identity?: { id: string } }).op === "identity" &&
+          (entry.payload as { identity: { id: string } }).identity.id === signer.publicIdentity.id,
+      ),
+    )
+  )
+    payloads = [{ op: "identity", identity: signer.publicIdentity }, ...payloads];
   writer.append(payloads.map((payload) => ({ kind, payload })));
   return (await writer.commit()).export();
 }
-async function wrapped(permission: PermissionId, secret: string, to: PublicIdentity) {
+async function wrapped(permission: PermissionId, secret: string, to: PublicIdentityBundle) {
   return {
     op: "grant",
     permission,
@@ -143,10 +155,10 @@ test("plaintext needs no permissions and any identity can author when the model 
   await bobs.commit();
   expect(bobs.state).toEqual({ notes: { 1: "Alice", 2: "Bob" } });
   const ledger = await openLedger(bobs.export());
-  expect(ledger.commits.at(-1)?.proof.signer).toEqual(bob.publicIdentity);
+  expect(ledger.commits.at(-1)?.proof.signer).toEqual(validatePublicIdentity(bob.publicIdentity));
   expect(ledger.commits[0].entries[0].payload).toEqual({
     op: "document",
-    format: 2,
+    format: 3,
     model: "notes",
   });
   await agrees(bobs, notes, bob);
@@ -288,7 +300,13 @@ test("bad, unrelated, mislabelled and duplicate grants do not poison a later wor
     await wrapped(permission, secret, bob.publicIdentity),
     await wrapped(permission, unrelated, bob.publicIdentity),
   ];
-  for (const record of records) document = await forge(document, alice, [record]);
+  for (const [index, record] of records.entries()) {
+    const publication = index === 0 ? bob : index === 3 ? carol : undefined;
+    document = await forge(document, alice, [
+      ...(publication ? [{ op: "identity", identity: publication.publicIdentity }] : []),
+      record,
+    ]);
+  }
   const opened = await openDocument(document, { model: notes, identity: bob });
   expect(opened.state).toEqual({ notes: { protected: "secret" } });
   expect(opened.unreadable).toBe(0);
@@ -308,10 +326,13 @@ test("a grant addressed elsewhere is visible without implying that this reader h
   const secret = await secretOf(doc.export(), alice, permission);
   const record = await wrapped(permission, secret, bob.publicIdentity);
   record.to = carol.publicIdentity.id;
-  const opened = await openDocument(await forge(doc.export(), alice, [record]), {
-    model: notes,
-    identity: bob,
-  });
+  const opened = await openDocument(
+    await forge(doc.export(), alice, [{ op: "identity", identity: carol.publicIdentity }, record]),
+    {
+      model: notes,
+      identity: bob,
+    },
+  );
   expect(opened.grants.at(-1)?.to).toBe(carol.publicIdentity.id);
   expect(opened.permissions[0].canDecrypt).toBe(false);
 });
@@ -594,7 +615,7 @@ test("tampering, an unrelated Ledger and obsolete declarations do not open", asy
   for (const payload of declarations) {
     const history = await createLedger({ signer: alice, entries: [{ kind: "concord", payload }] });
     await expect(openDocument(history.export(), { model: notes, identity: alice })).rejects.toThrow(
-      /format 2/,
+      /format 3/,
     );
   }
 });

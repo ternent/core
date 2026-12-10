@@ -9,15 +9,17 @@ import { wordlist } from "@scure/bip39/wordlists/english.js";
 import { MLKEM768X25519 } from "@noble/post-quantum/hybrid.js";
 
 export type PublicIdentity = Readonly<{
-  version: 2;
+  version: 3;
   algorithm: "Ed25519";
   publicKey: string;
-  encryptionPublicKey: string;
+  encryptionKeyHash: string;
   id: string;
 }>;
 
+export type PublicIdentityBundle = PublicIdentity & Readonly<{ encryptionPublicKey: string }>;
+
 export interface Identity {
-  readonly publicIdentity: PublicIdentity;
+  readonly publicIdentity: PublicIdentityBundle;
   export(): string;
   sign(bytes: Uint8Array): Promise<Uint8Array>;
   withEncryptionSecret<T>(use: (secret: Uint8Array) => T | Promise<T>): Promise<T>;
@@ -35,12 +37,12 @@ export async function restoreIdentity(backup: string): Promise<Identity> {
     JSON.parse(backup);
   if (
     format !== "ternent-identity" ||
-    version !== "3" ||
+    version !== "4" ||
     algorithm !== "Ed25519" ||
     typeof createdAt !== "string" ||
     material?.kind !== "seed"
   ) {
-    throw new Error("Not a ternent-identity version 3 backup");
+    throw new Error("Not a ternent-identity version 4 backup");
   }
   const identity = fromSeed(base64urlnopad.decode(material.seed), createdAt);
   if (
@@ -103,31 +105,43 @@ export async function verify(
 }
 
 export function validatePublicIdentity(input: unknown): PublicIdentity {
-  if (typeof input !== "object" || input === null || Object.keys(input).length !== 5) {
+  if (typeof input !== "object" || input === null) {
     throw new TypeError("Invalid public identity");
   }
-  const { version, algorithm, publicKey, encryptionPublicKey, id } = input as Record<
-    string,
-    unknown
-  >;
+  const { version, algorithm, publicKey, encryptionKeyHash, encryptionPublicKey, id } =
+    input as Record<string, unknown>;
   if (
-    version !== 2 ||
+    Object.keys(input).length !== (Object.hasOwn(input, "encryptionPublicKey") ? 6 : 5) ||
+    version !== 3 ||
     algorithm !== "Ed25519" ||
     typeof publicKey !== "string" ||
-    typeof encryptionPublicKey !== "string"
+    typeof encryptionKeyHash !== "string"
   ) {
     throw new TypeError("Invalid public identity");
   }
   const key = base64urlnopad.decode(publicKey);
-  const encryptionKey = base64urlnopad.decode(encryptionPublicKey);
-  if (
-    !isPrimeOrderPoint(key) ||
-    encryptionKey.length !== MLKEM768X25519.lengths.publicKey ||
-    id !== identityId(key, encryptionKey)
-  ) {
+  const hash = base64urlnopad.decode(encryptionKeyHash);
+  if (!isPrimeOrderPoint(key) || hash.length !== 32 || id !== identityId(key, hash)) {
     throw new TypeError("Invalid public identity");
   }
-  return Object.freeze({ version, algorithm, publicKey, encryptionPublicKey, id });
+  if (Object.hasOwn(input, "encryptionPublicKey")) {
+    if (typeof encryptionPublicKey !== "string") throw new TypeError("Invalid encryption key");
+    const encryptionKey = base64urlnopad.decode(encryptionPublicKey);
+    if (
+      encryptionKey.length !== MLKEM768X25519.lengths.publicKey ||
+      base64urlnopad.encode(sha256(encryptionKey)) !== encryptionKeyHash
+    )
+      throw new TypeError("Encryption key does not match its identity");
+  }
+  return Object.freeze({ version, algorithm, publicKey, encryptionKeyHash, id });
+}
+
+export function validatePublicIdentityBundle(input: unknown): PublicIdentityBundle {
+  const bundle = { ...(input as PublicIdentityBundle) };
+  const identity = validatePublicIdentity(bundle);
+  const { encryptionPublicKey } = bundle;
+  if (typeof encryptionPublicKey !== "string") throw new TypeError("Missing encryption key");
+  return Object.freeze({ ...identity, encryptionPublicKey });
 }
 
 function fromSeed(seed: Uint8Array, createdAt: string): Identity {
@@ -139,12 +153,14 @@ function fromSeed(seed: Uint8Array, createdAt: string): Identity {
   } finally {
     secret.fill(0);
   }
-  const publicIdentity: PublicIdentity = Object.freeze({
-    version: 2,
+  const hash = sha256(encryptionKey);
+  const publicIdentity: PublicIdentityBundle = Object.freeze({
+    version: 3,
     algorithm: "Ed25519",
     publicKey: base64urlnopad.encode(key),
     encryptionPublicKey: base64urlnopad.encode(encryptionKey),
-    id: identityId(key, encryptionKey),
+    encryptionKeyHash: base64urlnopad.encode(hash),
+    id: identityId(key, hash),
   });
   return Object.freeze({
     publicIdentity,
@@ -152,7 +168,7 @@ function fromSeed(seed: Uint8Array, createdAt: string): Identity {
       JSON.stringify(
         {
           format: "ternent-identity",
-          version: "3",
+          version: "4",
           algorithm: "Ed25519",
           createdAt,
           publicKey: publicIdentity.publicKey,
@@ -176,8 +192,8 @@ function fromSeed(seed: Uint8Array, createdAt: string): Identity {
   });
 }
 
-function identityId(publicKey: Uint8Array, encryptionPublicKey: Uint8Array): string {
-  return `identity:${hex.encode(sha256(concatBytes(new TextEncoder().encode("ternent-identity/v2\0"), publicKey, encryptionPublicKey)))}`;
+function identityId(publicKey: Uint8Array, encryptionKeyHash: Uint8Array): string {
+  return `identity:${hex.encode(sha256(concatBytes(new TextEncoder().encode("ternent-identity/v3\0"), publicKey, encryptionKeyHash)))}`;
 }
 
 function encryptionSeed(seed: Uint8Array): Uint8Array {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { createIdentity, recoverIdentity, restoreIdentity, verify } from "@ternent/identity";
+import { createIdentity, recoverIdentity, restoreIdentity, verify, validatePublicIdentity, validatePublicIdentityBundle } from "@ternent/identity";
 import { createSealHash, createSealProof, verifySealProof } from "@ternent/seal";
 import { createKey, recipientFor, validateRecipient, decrypt, encrypt } from "@ternent/armour";
 import { createLedger, createWriter, openLedger } from "@ternent/ledger";
@@ -15,10 +15,15 @@ assert.deepEqual(restored.publicIdentity, alice.publicIdentity);
 const signature = await alice.sign(bytes("signed"));
 assert.equal(await verify(alice.publicIdentity, bytes("signed"), signature), true);
 assert.equal(await verify(alice.publicIdentity, bytes("changed"), signature), false);
+const compact = validatePublicIdentity(alice.publicIdentity);
+assert.equal(Object.hasOwn(compact, "encryptionPublicKey"), false);
+assert.equal(await verify(compact, bytes("signed"), signature), true);
+assert.deepEqual(validatePublicIdentityBundle(alice.publicIdentity), alice.publicIdentity);
 const words = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 assert.equal((await recoverIdentity(words, "TREZOR")).publicIdentity.publicKey, "6IBjlSqvqPfmXohZXC-oqbjX71wHutV9vvrRtw5VrUE");
 
 const proof = await createSealProof({ signer: alice, subject: { hash: await createSealHash(bytes("artifact")) } });
+assert.deepEqual(proof.signer, compact);
 assert.deepEqual(await verifySealProof(proof, bytes("artifact")), { valid: true, signatureValid: true, hashMatch: true });
 assert.equal((await verifySealProof(proof, bytes("other"))).hashMatch, false);
 
@@ -76,7 +81,9 @@ await doc.commit();
 doc.stage({ type: "note.put", data: { id: "3", title: "personal" } }, { permission: personal });
 await doc.commit();
 await doc.grantPermission(financial, bob.publicIdentity);
-const bobs = await openDocument(doc.export(), { model: notes, identity: bob });
+const withLookup = await openDocument(doc.export(), { model: notes, identity: alice });
+await withLookup.grantPermission(financial, bob.publicIdentity.id);
+const bobs = await openDocument(withLookup.export(), { model: notes, identity: bob });
 assert.deepEqual(bobs.state, { notes: { 1: "public", 2: "financial" } });
 assert.equal(bobs.unreadable, 1);
 assert.deepEqual(bobs.permissions, [

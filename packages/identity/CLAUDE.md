@@ -1,13 +1,15 @@
 # Working on Identity
 
-Identity is one file, `src/index.ts`: six functions that produce or check one
+Identity is one file, `src/index.ts`: seven functions that produce or check one
 `Identity`. Ledger, Seal and Armour take that object directly. Keep it that small.
 
 ## What Identity owns
 
-- Key creation, the `ternent-identity` version 3 backup, BIP-39 recovery at SLIP-0010
+- Key creation, the `ternent-identity` version 4 backup, BIP-39 recovery at SLIP-0010
   path `m/101010'/25519'/0'`, exact-byte signing and strict verification, and deterministic hybrid encryption keys.
-- The version 2 `PublicIdentity` shape and its `id` binding to both public keys.
+- The compact version 3 `PublicIdentity`, its full `PublicIdentityBundle` and the `id`
+  binding to the signing key and SHA-256 hash of the encryption key. Full bundles
+  validate the encryption key against that hash; compact descriptors verify without it.
 - Not protocol messages. Seal and Ledger build their own domain-separated bytes and
   call `sign` on them. Not age encoding either: Armour derives recipients itself.
 

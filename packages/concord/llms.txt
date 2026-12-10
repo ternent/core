@@ -56,12 +56,18 @@ const restored = await openDocument(await decrypt(envelope, alice), { model: cou
   creation fails without adoption if its creator grant cannot recover the key.
 - Any holder can `grantPermission(permission, publicIdentity)`. Grants disclose reusable
   secrets and cannot revoke historical access. A new permission changes future access.
+- Concord records full public identities once in signed history and rebuilds a local lookup.
+  Creation publishes its author; new authors publish with their first write. Opening
+  never writes. A first grant publishes the supplied full bundle atomically with the
+  grant, without recipient registration. Later calls may use a known identity ID. Unknown
+  IDs require the full bundle. Public-key records confer no application authority or
+  proof of key possession. Profiles belong to applications; no network service is used.
 - `permissions` exposes `{ id, name, canDecrypt }`; `grants` exposes `{ entry, permission,
   to }` for all accepted declarations/grants, not only this identity's. Grant presence
   does not prove its addressee holds a working key. `canDecrypt` describes this handle.
 - Local encrypted staging requires the selected key for validation and replay. Other
   records may be unreadable. This is not membership or writing authority; the reducer
-  receives the verified `{ author, version }` and owns application authoring rules.
+  receives the verified `{ author, version }` with a compact `PublicIdentity` author and owns application authoring rules.
 - `unreadable` counts encrypted batch records lacking a key. Such batches are neither
   invalid nor empty. `rejected` is `{ commit, message }[]` relative to this reader's
   available history and model. A readable failing batch changes no state, and replay
@@ -85,7 +91,7 @@ const restored = await openDocument(await decrypt(envelope, alice), { model: cou
   encryption, signing or replay preserves history, state, capability views and draft.
   Local writes extend verified Ledger history without re-verifying old commits. New
   historical keys require application replay before adoption, using the verified history.
-- Raw bytes expose permission names/recipients, grant target IDs, model ID, signers, claimed
+- Raw bytes expose published full identities, permission names/recipients, grant target IDs, model ID, signers, claimed
   times, links, plaintext events/versions and ciphertext sizes. Protected values/types/
   versions need decryption. Signatures prove authorship and integrity, not application
   authority or freshness. Outer Armour encryption protects the complete inner document.

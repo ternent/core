@@ -14,7 +14,7 @@ const plaintext = await decrypt(ciphertext, bob);
 
 | Use             | Encrypt with                            | Decrypt with                              |
 | --------------- | --------------------------------------- | ----------------------------------------- |
-| People          | Their `PublicIdentity` records          | The recipient's `Identity`                |
+| People          | Their `PublicIdentityBundle` records    | The recipient's `Identity`                |
 | A group         | The group's `age1pq1…` hybrid recipient | The group's `AGE-SECRET-KEY-PQ-1…` string |
 | Identity backup | `{ passphrase }`                        | `{ passphrase }`                          |
 
@@ -29,6 +29,8 @@ const recipient = await recipientFor(secretKey);
 const ciphertext = await encrypt(bytes, [recipient]);
 const plaintext = await decrypt(ciphertext, secretKey);
 ```
+
+Personal encryption requires the full public bundle, not a compact proof signer.
 
 Import these functions from `@ternent/armour`. Personal and native keys use the fixed
 ML-KEM-768 + X25519 hybrid scheme. Classical native keys and plugin keys reject;

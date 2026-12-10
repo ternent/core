@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { expect, test } from "vite-plus/test";
 import { createHash } from "node:crypto";
-import { createIdentity, type Identity } from "@ternent/identity";
+import { createIdentity, validatePublicIdentity, type Identity } from "@ternent/identity";
 import * as api from "../src/index.js";
 import { createLedger, createWriter, openLedger, type History } from "../src/index.js";
 
@@ -26,7 +26,7 @@ test("the public interface is create, open and write", () => {
   expect(Object.keys(api).sort()).toEqual(["createLedger", "createWriter", "openLedger"]);
 });
 
-test("the v3 vector opens with the expected IDs and exports the same bytes", async () => {
+test("the v4 vector opens with the expected IDs and exports the same bytes", async () => {
   const bytes = vectorBytes();
   const history = await openLedger(bytes);
   expect(history.documentId).toBe(vector.expected.documentId);
@@ -40,7 +40,7 @@ test("the v3 vector opens with the expected IDs and exports the same bytes", asy
     })),
   );
   expect(history.export()).toEqual(bytes);
-  expect(bytes.length).toBe(4697);
+  expect(bytes.length).toBe(1535);
 });
 
 test("IDs and signed messages match an independent Node hash of the vector", async () => {
@@ -78,7 +78,7 @@ test("create, write, commit, export and reopen round-trip", async () => {
   expect(genesis.commits).toHaveLength(1);
   expect(next.commits[0]).toBe(genesis.commits[0]);
   expect(next.commits[1].parent).toBe(genesis.head);
-  expect(next.commits[1].proof.signer).toEqual(alice.publicIdentity);
+  expect(next.commits[1].proof.signer).toEqual(validatePublicIdentity(alice.publicIdentity));
 
   const bytes = next.export();
   const reopened = await openLedger(bytes);

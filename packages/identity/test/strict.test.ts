@@ -8,19 +8,19 @@ import {
   restoreIdentity,
   validatePublicIdentity,
   verify,
-  type PublicIdentity,
+  type PublicIdentityBundle,
 } from "../src/index.js";
 
 const vector = JSON.parse(readFileSync(new URL("vectors.json", import.meta.url), "utf8")).seed as {
   seedHex: string;
-  public: PublicIdentity;
+  public: PublicIdentityBundle;
   encryptionSecretHex: string;
   rfc8032EmptyMessageSignatureHex: string;
 };
 
 const backup = JSON.stringify({
   format: "ternent-identity",
-  version: "3",
+  version: "4",
   algorithm: "Ed25519",
   createdAt: "2026-01-01T00:00:00.000Z",
   publicKey: vector.public.publicKey,
@@ -56,7 +56,7 @@ test("identity binding, non-canonical, small-order and mixed-order keys fail val
     const publicIdentity = {
       ...vector.public,
       publicKey: base64urlnopad.encode(bytes),
-      id: `identity:${hex.encode(sha256(concatBytes(new TextEncoder().encode("ternent-identity/v2\0"), bytes, base64urlnopad.decode(vector.public.encryptionPublicKey))))}`,
+      id: `identity:${hex.encode(sha256(concatBytes(new TextEncoder().encode("ternent-identity/v3\0"), bytes, base64urlnopad.decode(vector.public.encryptionKeyHash))))}`,
     };
     expect(() => validatePublicIdentity(publicIdentity)).toThrow();
     expect(await verify(publicIdentity, new Uint8Array(), new Uint8Array(64))).toBe(false);

@@ -10,19 +10,21 @@ import {
   recoverIdentity,
   verify,
   validatePublicIdentity,
+  validatePublicIdentityBundle,
 } from "../src/index.js";
 
 const vectors = JSON.parse(readFileSync(new URL("vectors.json", import.meta.url), "utf8"));
 const mnemonic =
   "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
-test("the public interface contains exactly the six identity operations", () => {
+test("the public interface contains the identity and public validation operations", () => {
   expect(Object.keys(api).sort()).toEqual([
     "createIdentity",
     "createMnemonicIdentity",
     "recoverIdentity",
     "restoreIdentity",
     "validatePublicIdentity",
+    "validatePublicIdentityBundle",
     "verify",
   ]);
 });
@@ -50,14 +52,15 @@ test("create, export, restore and exact-byte signing use one usable identity", a
   expect(await verify((await createIdentity()).publicIdentity, bytes, signature)).toBe(false);
 });
 
-test("the version 3 vector fixes both public keys, identity binding and encryption derivation", async () => {
+test("the version 4 vector fixes both public keys, identity binding and encryption derivation", async () => {
   const identity = await restoreIdentity(JSON.stringify(vectors.backup));
   expect(JSON.parse(identity.export())).toEqual(vectors.backup);
   expect(identity.publicIdentity).toEqual({
-    version: 2,
+    version: 3,
     algorithm: "Ed25519",
     publicKey: vectors.backup.publicKey,
     encryptionPublicKey: vectors.backup.encryptionPublicKey,
+    encryptionKeyHash: vectors.seed.public.encryptionKeyHash,
     id: `identity:${vectors.backup.keyId}`,
   });
   expect(hex.encode(await identity.sign(new Uint8Array()))).toBe(
@@ -203,7 +206,20 @@ test("validation returns a detached frozen public identity and verification reje
   const input = { ...identity.publicIdentity };
   const validated = validatePublicIdentity(input);
   input.publicKey = "changed";
-  expect(validated).toEqual(identity.publicIdentity);
+  expect(validated).toEqual(validatePublicIdentity(identity.publicIdentity));
+  expect(validated).not.toHaveProperty("encryptionPublicKey");
+  expect(validatePublicIdentityBundle(identity.publicIdentity)).toEqual(identity.publicIdentity);
+  expect(() => validatePublicIdentityBundle(validated)).toThrow();
+  let reads = 0;
+  const changing = {
+    ...identity.publicIdentity,
+    get encryptionPublicKey() {
+      reads++;
+      return reads === 1 ? identity.publicIdentity.encryptionPublicKey : "changed";
+    },
+  };
+  expect(validatePublicIdentityBundle(changing)).toEqual(identity.publicIdentity);
+  expect(reads).toBe(1);
   expect(Object.isFrozen(validated)).toBe(true);
   for (const publicIdentity of [null, {}, { ...identity.publicIdentity, id: "wrong" }]) {
     expect(() => validatePublicIdentity(publicIdentity)).toThrow();
@@ -224,8 +240,24 @@ test("the identity ID binds the signing and hybrid public keys", async () => {
       encryptionPublicKey: alice.publicIdentity.encryptionPublicKey + "=",
     },
     { ...alice.publicIdentity, publicKey: bob.publicIdentity.publicKey },
+    { ...alice.publicIdentity, encryptionKeyHash: bob.publicIdentity.encryptionKeyHash },
+    { ...alice.publicIdentity, encryptionKeyHash: "" },
+    { ...alice.publicIdentity, encryptionKeyHash: alice.publicIdentity.encryptionKeyHash + "=" },
   ])
     expect(() => validatePublicIdentity(changed)).toThrow();
+  const compact = validatePublicIdentity(alice.publicIdentity);
+  expect(Object.keys(compact)).toHaveLength(5);
+  expect(base64urlnopad.decode(compact.encryptionKeyHash)).toHaveLength(32);
+  const message = new Uint8Array([1, 2, 3]);
+  const signature = await alice.sign(message);
+  expect(await verify(compact, message, signature)).toBe(true);
+  expect(
+    await verify(
+      { ...compact, encryptionKeyHash: bob.publicIdentity.encryptionKeyHash },
+      message,
+      signature,
+    ),
+  ).toBe(false);
   const recovered = await recoverIdentity(mnemonic, "TREZOR");
   await recovered.withEncryptionSecret((secret) => {
     expect(hex.encode(secret)).toBe(vectors.mnemonic.encryptionSecretHex);

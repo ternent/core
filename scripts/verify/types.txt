@@ -1,4 +1,4 @@
-import { createIdentity, type PublicIdentity } from "@ternent/identity";
+import { createIdentity, validatePublicIdentity, type PublicIdentityBundle } from "@ternent/identity";
 import { createSealHash, createSealProof, type SealProof } from "@ternent/seal";
 import { encrypt, createKey, recipientFor, validateRecipient, type Recipient } from "@ternent/armour";
 import { createLedger, type History } from "@ternent/ledger";
@@ -17,7 +17,7 @@ await solid.push("https://pod.example/notes.json", "text", { revision: null });
 const strongRevision: string = pushed.revision;
 
 const alice = await createIdentity();
-const publicIdentity: PublicIdentity = alice.publicIdentity;
+const publicIdentity: PublicIdentityBundle = alice.publicIdentity;
 const proof: SealProof = await createSealProof({
   signer: alice,
   subject: { hash: await createSealHash(new Uint8Array()) },
@@ -27,6 +27,9 @@ await createSealProof({ signer: alice, subject: { hash: "abc" } });
 const recipient: Recipient = validateRecipient(await recipientFor(await createKey()));
 await encrypt(new Uint8Array(), [publicIdentity, recipient]);
 const encryptionPublicKey: string = publicIdentity.encryptionPublicKey;
+const compact = validatePublicIdentity(publicIdentity);
+// @ts-expect-error a compact signing identity cannot encrypt without its full key.
+await encrypt(new Uint8Array(), [compact]);
 // @ts-expect-error the old X25519 hook is not part of the hybrid identity.
 await alice.withX25519Secret(() => undefined);
 // @ts-expect-error Armour takes bytes, not text.
@@ -47,6 +50,8 @@ doc.stage({ type: "increment", data: null }, { permission });
 const preview: number | undefined = doc.draft?.state.count;
 const available: boolean = doc.permissions[0].canDecrypt;
 const target: string = doc.grants[0].to;
+await doc.grantPermission(permission, publicIdentity);
+await doc.grantPermission(permission, publicIdentity.id);
 // @ts-expect-error state keeps the model's type.
 const wrong: string = doc.state.count;
 // @ts-expect-error a display name is not a native age permission identifier.

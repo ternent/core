@@ -13,8 +13,10 @@ import {
   recoverIdentity,
   verify,
   validatePublicIdentity,
+  validatePublicIdentityBundle,
   type Identity,
   type PublicIdentity,
+  type PublicIdentityBundle,
 } from "@ternent/identity";
 
 const identity = await createIdentity();
@@ -26,13 +28,18 @@ const ok = await verify(identity.publicIdentity, bytes, signature);
 
 - Pass the `Identity` itself to Ledger, Seal and Armour. Do not decode the seed or
   build a second signer.
-- `PublicIdentity` is `{ version: 2, algorithm: "Ed25519", publicKey, encryptionPublicKey, id }`.
-  Keys are unpadded base64url: 32 signing bytes and 1,216 hybrid encryption bytes. The ID
-  commits to both keys with the `ternent-identity/v2` domain; validate untrusted records
-  with `validatePublicIdentity` (throws).
+- `PublicIdentity` is compact: `{ version: 3, algorithm: "Ed25519", publicKey,
+  encryptionKeyHash, id }`. Signing key and hash are 32 bytes each in canonical
+  unpadded base64url. The hash is SHA-256 of the decoded encryption key; the ID
+  commits to signing key plus hash with the `ternent-identity/v3` domain.
+- `identity.publicIdentity` is a full `PublicIdentityBundle`, adding the 1,216-byte
+  base64url `encryptionPublicKey`. Armour and first Concord grants need this bundle.
+  `validatePublicIdentity` checks a compact descriptor or full bundle and returns only
+  the compact descriptor. `validatePublicIdentityBundle` requires and checks the full
+  key, returning the full bundle. Both throw on invalid input.
 - `verify` never throws; it returns `false` for a bad identity, signature or match.
 - `restoreIdentity`, `recoverIdentity` and `createMnemonicIdentity` reject with an
-  ordinary `Error` on invalid input. Version 3 backups restore both keys from one seed.
+  ordinary `Error` on invalid input. Version 4 backups restore both keys from one seed.
 - `withEncryptionSecret(use)` lends the derived hybrid secret and zeroes it when
   `use` settles. It is not the signing seed. Armour supplies age encoding and encryption.
 - Ed25519 signatures are not post-quantum. See the README for the fixed derivation.

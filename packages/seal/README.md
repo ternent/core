@@ -33,25 +33,26 @@ text, hash its UTF-8 bytes, line endings included.
 ```json
 {
   "format": "seal",
-  "version": 2,
+  "version": 3,
   "createdAt": "2026-11-26T12:00:00.000Z",
   "subject": { "hash": "sha256:e3b0c442…b855" },
   "signer": {
-    "version": 2,
+    "version": 3,
     "algorithm": "Ed25519",
     "publicKey": "…",
-    "encryptionPublicKey": "…",
+    "encryptionKeyHash": "…",
     "id": "identity:…"
   },
   "signature": "…"
 }
 ```
 
-The signature covers `UTF8("ternent-seal/v2") || 0x00 || JSON` of every field except
+The signature covers `UTF8("ternent-seal/v3") || 0x00 || JSON` of every field except
 `signature`, with object keys in UTF-16 order and no whitespace. Verification accepts
 exactly these fields, a millisecond UTC `createdAt` and canonical unpadded base64url.
-The complete public identity, including its hybrid encryption key, is signed. Only
-version 2 proofs are accepted. Ed25519 signatures are not post-quantum.
+The compact public identity, including the SHA-256 hash of its hybrid encryption key,
+is signed. Verification needs no full encryption key, key lookup or network access. Only
+version 3 proofs are accepted. Ed25519 signatures are not post-quantum.
 `createdAt` is the signer's claim, not evidence of time.
 
 License: ISC.

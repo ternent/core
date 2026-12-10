@@ -5,7 +5,7 @@ Keep its interface focused on encryption, decryption, key creation and recipient
 
 ## What Armour owns
 
-- Turning a `PublicIdentity`'s raw hybrid encryption key into an age recipient
+- Turning a `PublicIdentityBundle`'s raw hybrid encryption key into an age recipient
   (Scure's Bech32) and an `Identity` into a decryption key through
   `withEncryptionSecret`.
 - Which key forms are accepted: identities, native ML-KEM-768 + X25519 hybrid strings and a nonempty

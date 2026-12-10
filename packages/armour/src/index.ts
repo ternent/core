@@ -1,5 +1,9 @@
 import { base64urlnopad, bech32 } from "@scure/base";
-import { validatePublicIdentity, type Identity, type PublicIdentity } from "@ternent/identity";
+import {
+  validatePublicIdentityBundle,
+  type Identity,
+  type PublicIdentityBundle,
+} from "@ternent/identity";
 import { Decrypter, Encrypter, generateHybridIdentity, identityToRecipient } from "age-encryption";
 
 export type Passphrase = { passphrase: string };
@@ -30,7 +34,7 @@ export function validateRecipient(value: unknown): Recipient {
 
 export async function encrypt(
   plaintext: Uint8Array,
-  target: readonly (PublicIdentity | string)[] | Passphrase,
+  target: readonly (PublicIdentityBundle | string)[] | Passphrase,
 ): Promise<Uint8Array> {
   const bytes = copyBytes(plaintext);
   const encrypter = new Encrypter();
@@ -75,11 +79,13 @@ export async function decrypt(
   });
 }
 
-function toRecipient(recipient: PublicIdentity | string): string {
+function toRecipient(recipient: PublicIdentityBundle | string): string {
   if (typeof recipient === "string") {
     return validateRecipient(recipient);
   }
-  const publicKey = base64urlnopad.decode(validatePublicIdentity(recipient).encryptionPublicKey);
+  const publicKey = base64urlnopad.decode(
+    validatePublicIdentityBundle(recipient).encryptionPublicKey,
+  );
   return bech32.encode("age1pq", bech32.toWords(publicKey), false);
 }
 

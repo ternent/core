@@ -103,6 +103,7 @@ test("invalid inputs reject", async () => {
   for (const target of [
     [],
     [badBinding],
+    [(({ encryptionPublicKey: _key, ...compact }) => compact)(identity.publicIdentity)],
     ["age1notarecipient"],
     [groupSecretKey],
     { passphrase: "" },

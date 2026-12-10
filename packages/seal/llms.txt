@@ -18,8 +18,9 @@ const { valid } = await verifySealProof(proof, bytes);
 if (!valid || proof.signer.id !== trustedPublisher.id) throw new Error("Untrusted");
 ```
 
-- Only Seal version 2 is accepted. Its signed bytes include the complete public identity
-  with both keys. Ed25519 signatures remain classical.
+- Only Seal version 3 is accepted. Its signed bytes include the compact public identity
+  with the signing key and encryption-key hash. Verification is self-contained; no full
+  encryption key, lookup or network is needed. Ed25519 signatures remain classical.
 - `verifySealProof` never throws; malformed proofs return `valid: false`.
 - `signatureValid` and `hashMatch` are reported separately; `valid` needs both.
 - Seal does not decide trust. Pin the expected signer yourself.

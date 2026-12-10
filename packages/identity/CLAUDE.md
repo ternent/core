@@ -5,9 +5,9 @@ Identity is one file, `src/index.ts`: six functions that produce or check one
 
 ## What Identity owns
 
-- Key creation, the `ternent-identity` version 2 backup, BIP-39 recovery at SLIP-0010
-  path `m/101010'/25519'/0'`, exact-byte signing and strict verification.
-- The `PublicIdentity` shape and its `id` binding.
+- Key creation, the `ternent-identity` version 3 backup, BIP-39 recovery at SLIP-0010
+  path `m/101010'/25519'/0'`, exact-byte signing and strict verification, and deterministic hybrid encryption keys.
+- The version 2 `PublicIdentity` shape and its `id` binding to both public keys.
 - Not protocol messages. Seal and Ledger build their own domain-separated bytes and
   call `sign` on them. Not age encoding either: Armour derives recipients itself.
 
@@ -20,7 +20,7 @@ Identity is one file, `src/index.ts`: six functions that produce or check one
   rejecting mixed-order keys and small- or mixed-order `R`.
 - Validate where data enters (`restoreIdentity`, `validatePublicIdentity`, `verify`),
   then trust the values you built. Seeds produced inside the package aren't re-checked.
-- The private seed leaves only through `export()`. `withX25519Secret` lends a derived
+- The private seed leaves only through `export()`. `withEncryptionSecret` lends a domain-separated HKDF-SHA-256 hybrid
   secret and zeroes it when the callback settles, including on failure.
 - `sign` runs before its first `await`, which captures the caller's bytes.
 

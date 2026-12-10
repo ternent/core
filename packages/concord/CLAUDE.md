@@ -8,7 +8,7 @@ optional record encryption through reusable native age permissions and grants.
 - Concord owns its closed record shapes, permission declarations, grant/key discovery,
   readable application replay, staging and atomic local adoption.
 - Identity owns identity validation and signing; Seal and Ledger own signed history,
-  canonical bytes, IDs and verification. Armour and age own encryption and key handling.
+  canonical bytes, IDs and verification. Armour owns native key creation, encoding, recipient checks and encryption through age.
 - The model owns domain validity and application authoring rules. Consumers own document
   access, storage, publication, synchronization and presentation.
 

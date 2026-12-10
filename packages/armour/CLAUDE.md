@@ -1,17 +1,18 @@
 # Working on Armour
 
-Armour is two functions in `src/index.ts` that choose age keys and call one age
-`Encrypter` or `Decrypter`. Keep it that small.
+Armour provides byte encryption and native hybrid key operations in `src/index.ts`.
+Keep its interface focused on encryption, decryption, key creation and recipient checks.
 
 ## What Armour owns
 
-- Turning a `PublicIdentity` into an age X25519 recipient (Noble's Ed25519 to
-  X25519 conversion, Scure's Bech32) and an `Identity` into a decryption key through
-  `withX25519Secret`.
-- Which key forms are accepted: identities, native X25519 strings and a nonempty
-  passphrase. Nothing else.
+- Turning a `PublicIdentity`'s raw hybrid encryption key into an age recipient
+  (Scure's Bech32) and an `Identity` into a decryption key through
+  `withEncryptionSecret`.
+- Which key forms are accepted: identities, native ML-KEM-768 + X25519 hybrid strings and a nonempty
+  passphrase. Classical and plugin keys reject.
 - Not the cryptography. age does the encryption, authentication, armor and scrypt
-  limits. Not groups or key distribution: Concord owns those. Not signing: Seal.
+  limits. Native key creation, recipient derivation and validation belong here. Concord owns
+  permission declarations and key distribution. Not signing: Seal.
 
 ## How the code stays small
 

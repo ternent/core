@@ -1,7 +1,7 @@
 {
   "document": {
     "format": "ledger",
-    "version": 5,
+    "version": 6,
     "commits": [
       {
         "body": {

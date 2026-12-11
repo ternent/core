@@ -62,16 +62,28 @@ inherited by writers.
 
 ## Format
 
-The document is `{"commits":[…],"format":"ledger","version":5}`, as canonical JSON
+The document is `{"commits":[…],"format":"ledger","version":6}`, as canonical JSON
 (keys sorted by UTF-16 code units, no whitespace). Each commit is `{ body, proof }`.
-Proofs use Seal version 4 with the compact version 4 public identity. Verification
-needs no encryption-key lookup. Only Ledger version 5 is accepted. `body` is `{ parent, nonce, entries, metadata? }`.
+An author's first stored proof carries its compact version 4 public identity. Later
+stored proofs carry only that identity ID in `signer`. References must resolve to an
+earlier cryptographically verified descriptor; unknown or forward references and
+repeated full descriptors reject. Ledger expands references before Seal verification
+and before exposing commits. No external lookup or Concord record is needed.
+
+`history.commits[i].proof` is always a complete, self-contained Seal version 4 proof,
+including the signing public key. It can be passed directly to `verifySealProof`.
+A raw later proof in the saved file needs its earlier signer descriptor to verify.
+Only Ledger version 6 is accepted. `body` is `{ parent, nonce, entries, metadata? }`.
 
 ```text
 proof    = Seal proof over UTF8("ledger.commit/5") || 0x00 || body
 commitId = "commit:" + sha256hex(UTF8("ledger.commit-id/5") || 0x00 || proof)
 entryId  = "entry:"  + sha256hex(UTF8("ledger.entry-id/5")  || 0x00 || { author, entry, parent })
 ```
+
+The signed-body and ID domains use `/5` because they operate on the complete proof,
+independently of the version 6 storage representation. Commit IDs bind the expanded
+proof; the stored identity reference does not change signed bytes or entry IDs.
 
 Genesis has a null parent and may be empty; every later commit names the previous
 commit and has at least one entry. Entry nonces are unique within a commit.

@@ -5,11 +5,15 @@ history. Keep it that small.
 
 ## What Ledger owns
 
-- The v5 document format, canonical JSON, commit and entry IDs, and verification of a
+- The v6 document format, canonical JSON, commit and entry IDs, and verification of a
   whole history on open. `test/vectors.json` fixes the bytes and IDs. A change to them
   is a new format version.
 - Staging and the writer lifecycle: commit advances the writer, an empty commit
   rejects, mutations throw while a commit runs, and failure keeps history and staging.
+- Store each author's full compact identity on first use and its ID thereafter.
+  Resolve references only from earlier cryptographically verified proofs. Expose full
+  Seal proofs and compute IDs from them; retain canonical stored records separately.
+  The signed-body and ID domains remain `/5`, independently of the v6 container.
 - Not signatures: Seal builds and checks each proof. Not meaning: projections,
   permissions and storage belong to Concord or the application.
 

@@ -21,7 +21,7 @@ format 3 and its public key publication/replay rules apply unchanged.
 
 ## Container and records
 
-The sole container is Ledger version 5, including its canonical bytes, signed commit
+The sole container is Ledger version 6, including its canonical bytes, signed commit
 bodies, entry identifiers, authors and claimed times. Concord does not repeat those fields
 in payloads. Entry kind is `"concord"`; payload objects have exactly the fields below.
 Extra fields, unknown operations and malformed shapes reject their commit.

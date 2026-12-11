@@ -206,3 +206,20 @@ test("failed signing leaves recipient publication out of the accepted history an
     bob.publicIdentity.id,
   ]);
 });
+
+test("Ledger remembers a verified signer even when Concord rejects its first records", async () => {
+  const alice = await createIdentity();
+  const bob = await createIdentity();
+  const initial = await createDocument({ model, identity: alice });
+  const bytes = await append(initial.export(), bob, [{ op: "unknown" }]);
+  const doc = await openDocument(bytes, { model, identity: bob });
+  expect(doc.rejected).toHaveLength(1);
+  doc.stage(event);
+  await doc.commit();
+  const stored = JSON.parse(new TextDecoder().decode(doc.export()));
+  expect(typeof stored.commits[1].proof.signer).toBe("object");
+  expect(stored.commits[2].proof.signer).toBe(bob.publicIdentity.id);
+  const reopened = await openDocument(doc.export(), { model, identity: alice });
+  expect(reopened.state).toBe(1);
+  expect(reopened.rejected).toHaveLength(1);
+});

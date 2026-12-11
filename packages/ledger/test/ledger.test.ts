@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { expect, test } from "vite-plus/test";
 import { createHash } from "node:crypto";
 import { createIdentity, validatePublicIdentity, type Identity } from "@ternent/identity";
+import { verifySealProof } from "@ternent/seal";
 import * as api from "../src/index.js";
 import { createLedger, createWriter, openLedger, type History } from "../src/index.js";
 
@@ -26,7 +27,7 @@ test("the public interface is create, open and write", () => {
   expect(Object.keys(api).sort()).toEqual(["createLedger", "createWriter", "openLedger"]);
 });
 
-test("the v5 vector opens with the expected IDs and exports the same bytes", async () => {
+test("the v6 vector opens with the expected IDs and exports the same bytes", async () => {
   const bytes = vectorBytes();
   const history = await openLedger(bytes);
   expect(history.documentId).toBe(vector.expected.documentId);
@@ -276,6 +277,7 @@ test("open rejects tampering, broken linkage, non-canonical bytes and other vers
   await reject(duplicate);
   await reject({ ...doc(), version: 1 });
   await reject({ ...doc(), version: 2 });
+  await reject({ ...doc(), version: 5 });
   await reject({ ...doc(), commits: [] });
 
   const canonical = text(vectorBytes());
@@ -289,4 +291,105 @@ test("open rejects tampering, broken linkage, non-canonical bytes and other vers
     await expect(openLedger(utf8(variant))).rejects.toThrow();
   }
   await expect(openLedger(new Uint8Array([0xff]))).rejects.toThrow();
+});
+
+test("interleaved authors publish once while exposed proofs and IDs stay complete", async () => {
+  const alice = await createIdentity();
+  const bob = await createIdentity();
+  let history = await createLedger({ signer: alice });
+  for (const signer of [bob, alice, bob]) {
+    const writer = createWriter(history, signer);
+    writer.append({ kind: "note", payload: "same bytes" });
+    history = await writer.commit();
+  }
+  const stored = JSON.parse(text(history.export()));
+  expect(
+    stored.commits.map((record: { proof: { signer: unknown } }) => record.proof.signer),
+  ).toEqual([
+    validatePublicIdentity(alice.publicIdentity),
+    validatePublicIdentity(bob.publicIdentity),
+    alice.publicIdentity.id,
+    bob.publicIdentity.id,
+  ]);
+  const reopened = await openLedger(history.export());
+  expect(reopened.commits).toEqual(history.commits);
+  expect(reopened.export()).toEqual(history.export());
+  for (const [index, commit] of reopened.commits.entries()) {
+    const body = utf8(`ledger.commit/5\0${canonicalJson(stored.commits[index].body)}`);
+    expect((await verifySealProof(commit.proof, body)).valid).toBe(true);
+    expect(commit.id).toBe(
+      `commit:${sha256(`ledger.commit-id/5\0${canonicalJson(commit.proof)}`)}`,
+    );
+    expect(Object.isFrozen(commit.proof.signer)).toBe(true);
+    expect(typeof commit.proof.signer.publicKey).toBe("string");
+  }
+  const invalid = [
+    [0, alice.publicIdentity.id],
+    [1, bob.publicIdentity.id],
+    [2, `identity:${"0".repeat(64)}`],
+    [2, bob.publicIdentity.id],
+    [2, reopened.commits[2].proof.signer],
+    [1, { ...reopened.commits[1].proof.signer, publicKey: alice.publicIdentity.publicKey }],
+    [2, null],
+  ] as const;
+  for (const [index, signer] of invalid) {
+    const changed = structuredClone(stored);
+    changed.commits[index].proof.signer = signer;
+    await expect(openLedger(utf8(canonicalJson(changed)))).rejects.toThrow();
+  }
+});
+
+test("a failed first signature and another branch cannot publish an author into this history", async () => {
+  const alice = await createIdentity();
+  const bob = await createIdentity();
+  const base = await createLedger({ signer: alice });
+  const original = base.export();
+  let fail = true;
+  const writer = createWriter(base, {
+    publicIdentity: bob.publicIdentity,
+    sign: (bytes) => {
+      if (fail) throw new Error("Signing failed");
+      return bob.sign(bytes);
+    },
+  });
+  writer.append({ kind: "note", payload: "retry" });
+  const staged = writer.staged;
+  await expect(writer.commit()).rejects.toThrow("Signing failed");
+  expect(writer.history).toBe(base);
+  expect(writer.staged).toBe(staged);
+  expect(base.export()).toEqual(original);
+  fail = false;
+  const one = await writer.commit();
+  const fork = createWriter(base, bob);
+  fork.append({ kind: "note", payload: "another branch" });
+  const two = await fork.commit();
+  for (const branch of [one, two]) {
+    expect(typeof JSON.parse(text(branch.export())).commits[1].proof.signer).toBe("object");
+    expect((await openLedger(branch.export())).head).toBe(branch.head);
+  }
+  expect(base.export()).toEqual(original);
+});
+
+test("maxBytes counts referenced wire proofs at the exact UTF-8 boundary", async () => {
+  const alice = await createIdentity();
+  const entry = { kind: "note", payload: "é".repeat(100) };
+  const writer = createWriter(await createLedger({ signer: alice }), alice);
+  writer.append(entry);
+  const sample = await writer.commit();
+  const boundary = sample.export().length;
+  expect(typeof JSON.parse(text(sample.export())).commits[1].proof.signer).toBe("string");
+  for (const limit of [boundary, boundary - 1]) {
+    const base = await createLedger({ signer: alice, maxBytes: limit });
+    const limited = createWriter(base, alice);
+    limited.append(entry);
+    if (limit === boundary) {
+      const history = await limited.commit();
+      expect(history.export()).toHaveLength(boundary);
+      expect((await openLedger(history.export(), { maxBytes: limit })).head).toBe(history.head);
+    } else {
+      await expect(limited.commit()).rejects.toThrow(RangeError);
+      expect(limited.history).toBe(base);
+      expect(limited.staged).toHaveLength(1);
+    }
+  }
 });

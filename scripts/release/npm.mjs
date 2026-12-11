@@ -97,8 +97,9 @@ export function createNpmRegistryAdapter(options = {}) {
     try {
       code = JSON.parse(result.stdout)?.error?.code;
     } catch {
-      code = result.stderr.match(/^npm (?:error|ERR!) code (\w+)$/m)?.[1];
+      code = undefined;
     }
+    code ??= result.stderr.match(/^npm (?:error|ERR!) code (\w+)$/m)?.[1];
     // Keep only known error identifiers. npm summaries and raw output can contain credentials.
     const safeCode = new Set([
       "E400",
@@ -122,6 +123,17 @@ export function createNpmRegistryAdapter(options = {}) {
       "ECONNREFUSED",
       "EAI_AGAIN",
       "ENOTFOUND",
+      "IDENTITY_TOKEN_READ_ERROR",
+      "IDENTITY_TOKEN_PARSE_ERROR",
+      "CA_CREATE_SIGNING_CERTIFICATE_ERROR",
+      "TLOG_CREATE_ENTRY_ERROR",
+      "TLOG_FETCH_ENTRY_ERROR",
+      "TSA_CREATE_TIMESTAMP_ERROR",
+      "TUF_INIT_CACHE_ERROR",
+      "TUF_REFRESH_METADATA_ERROR",
+      "TUF_READ_TARGET_ERROR",
+      "TUF_FIND_TARGET_ERROR",
+      "TUF_DOWNLOAD_TARGET_ERROR",
     ]).has(code)
       ? code
       : "UNKNOWN";

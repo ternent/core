@@ -1,6 +1,6 @@
 {
   "name": "@ternent/identity",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "One recoverable signing and encryption identity for the Ternent libraries",
   "license": "ISC",
   "repository": {

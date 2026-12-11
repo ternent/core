@@ -41,7 +41,7 @@ export interface Writer {
 }
 
 const DEFAULT_MAX_BYTES = 16 * 1024 * 1024;
-const ENVELOPE = ['{"commits":[', '],"format":"ledger","version":4}'] as const;
+const ENVELOPE = ['{"commits":[', '],"format":"ledger","version":6}'] as const;
 const ISSUE = Symbol("issue");
 const encoder = new TextEncoder();
 
@@ -132,22 +132,31 @@ export async function openLedger(
   if (
     !hasExactKeys(document, ["commits", "format", "version"]) ||
     document.format !== "ledger" ||
-    document.version !== 4 ||
+    document.version !== 6 ||
     !Array.isArray(document.commits) ||
     document.commits.length === 0
   ) {
-    throw new Error("Not a version 4 ledger");
+    throw new Error("Not a version 6 ledger");
   }
 
   const commits: Commit[] = [];
   const records: string[] = [];
+  const signers = new Map<string, PublicIdentity>();
   for (const [index, record] of document.commits.entries()) {
     if (!hasExactKeys(record, ["body", "proof"])) throw new Error(`Commit ${index} is malformed`);
     const body = readBody(record.body, commits.at(-1)?.id ?? null);
-    const proof = record.proof as SealProof;
+    if (!isObject(record.proof)) throw new Error(`Commit ${index} has an invalid proof`);
+    const storedProof = record.proof;
+    const reference = typeof storedProof.signer === "string";
+    const signer = reference ? signers.get(storedProof.signer as string) : storedProof.signer;
+    if (!signer) throw new Error(`Commit ${index} references an unknown signer`);
+    const proof = { ...storedProof, signer } as SealProof;
     const verification = await verifySealProof(proof, bodyBytes(body));
     if (!verification.valid) throw new Error(`Commit ${index} has an invalid proof`);
     const author = proof.signer.id;
+    if (!reference && signers.has(author))
+      throw new Error(`Commit ${index} must reference its known signer`);
+    if (!reference) signers.set(author, proof.signer);
     const entries = body.entries.map((entry) => withId(entry, body.parent, author));
     commits.push(makeCommit(body, entries, proof));
     records.push(canonical(record));
@@ -220,7 +229,13 @@ async function appendCommit(
     signer,
     subject: { hash: await createSealHash(bodyBytes(body)) },
   });
-  const record = canonical({ body, proof });
+  const knownSigner = previous?.commits.some(
+    (commit) => commit.proof.signer.id === proof.signer.id,
+  );
+  const record = canonical({
+    body,
+    proof: knownSigner ? { ...proof, signer: proof.signer.id } : proof,
+  });
   const nextSize =
     (previous ? size + 1 : encoder.encode(ENVELOPE.join("")).length) +
     encoder.encode(record).length;
@@ -243,16 +258,16 @@ type Body = {
 };
 
 function makeCommit(body: Body, entries: readonly Entry[], proof: SealProof): Commit {
-  const id = `commit:${digest("ledger.commit-id/4", canonical(proof))}` as const;
+  const id = `commit:${digest("ledger.commit-id/5", canonical(proof))}` as const;
   return deepFreeze({ id, ...body, entries: [...entries], proof });
 }
 
 function bodyBytes(body: Body): Uint8Array<ArrayBuffer> {
-  return encoder.encode(`ledger.commit/4\0${canonical(body)}`);
+  return encoder.encode(`ledger.commit/5\0${canonical(body)}`);
 }
 
 function withId(entry: StoredEntry, parent: string | null, author: string): Entry {
-  const id = `entry:${digest("ledger.entry-id/4", canonical({ author, entry, parent }))}` as const;
+  const id = `entry:${digest("ledger.entry-id/5", canonical({ author, entry, parent }))}` as const;
   return deepFreeze({ ...entry, id });
 }
 

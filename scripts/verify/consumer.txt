@@ -19,8 +19,9 @@ const compact = validatePublicIdentity(alice.publicIdentity);
 assert.equal(Object.hasOwn(compact, "encryptionPublicKey"), false);
 assert.equal(await verify(compact, bytes("signed"), signature), true);
 assert.deepEqual(validatePublicIdentityBundle(alice.publicIdentity), alice.publicIdentity);
-const words = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-assert.equal((await recoverIdentity(words, "TREZOR")).publicIdentity.publicKey, "6IBjlSqvqPfmXohZXC-oqbjX71wHutV9vvrRtw5VrUE");
+const words = "liberty bag shell level tip galaxy glow shrimp cram hood lawsuit error waste zoo wash rough cinnamon firm sister mistake awful seven nurse hawk";
+assert.equal(JSON.parse((await recoverIdentity(words)).export()).material.seed, "GXKurndvf5UYhth7C_uuVjUf84V_17xe0kpIyVS12WI");
+assert.equal(signature.length, 3309);
 
 const proof = await createSealProof({ signer: alice, subject: { hash: await createSealHash(bytes("artifact")) } });
 assert.deepEqual(proof.signer, compact);
@@ -52,7 +53,14 @@ assert.equal(opened.head, ledgerVector.expected.head);
 const writer = createWriter(await createLedger({ signer: alice }), alice);
 writer.append({ kind: "note", payload: { text: "hello" } });
 const history = await writer.commit();
-assert.equal((await openLedger(history.export())).compare(history), "equal");
+const reopenedHistory = await openLedger(history.export());
+assert.equal(reopenedHistory.compare(history), "equal");
+const storedHistory = JSON.parse(new TextDecoder().decode(history.export()));
+assert.equal(storedHistory.version, 6);
+assert.equal(storedHistory.commits[1].proof.signer, alice.publicIdentity.id);
+assert.deepEqual(reopenedHistory.commits[1].proof, history.commits[1].proof);
+assert.equal((await verifySealProof(reopenedHistory.commits[1].proof,
+  bytes(`ledger.commit/5\0${canonical(storedHistory.commits[1].body)}`))).valid, true);
 
 const notes = defineModel({
   id: "notes",

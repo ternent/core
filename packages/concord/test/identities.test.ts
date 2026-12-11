@@ -45,7 +45,7 @@ test("grants publish a new recipient atomically and reuse the local lookup after
   expect(
     history.commits.every((commit) => !Object.hasOwn(commit.proof.signer, "encryptionPublicKey")),
   ).toBe(true);
-  expect(JSON.stringify(history.commits.at(-1)!.proof.signer).length).toBeLessThan(260);
+  expect(JSON.stringify(history.commits.at(-1)!.proof.signer).length).toBe(2802);
   const reopened = await openDocument(doc.export(), { model, identity: alice });
   await reopened.grantPermission(permission, bob.publicIdentity.id);
   expect((await openLedger(reopened.export())).commits.at(-1)!.entries).toHaveLength(1);
@@ -205,4 +205,21 @@ test("failed signing leaves recipient publication out of the accepted history an
     alice.publicIdentity.id,
     bob.publicIdentity.id,
   ]);
+});
+
+test("Ledger remembers a verified signer even when Concord rejects its first records", async () => {
+  const alice = await createIdentity();
+  const bob = await createIdentity();
+  const initial = await createDocument({ model, identity: alice });
+  const bytes = await append(initial.export(), bob, [{ op: "unknown" }]);
+  const doc = await openDocument(bytes, { model, identity: bob });
+  expect(doc.rejected).toHaveLength(1);
+  doc.stage(event);
+  await doc.commit();
+  const stored = JSON.parse(new TextDecoder().decode(doc.export()));
+  expect(typeof stored.commits[1].proof.signer).toBe("object");
+  expect(stored.commits[2].proof.signer).toBe(bob.publicIdentity.id);
+  const reopened = await openDocument(doc.export(), { model, identity: alice });
+  expect(reopened.state).toBe(1);
+  expect(reopened.rejected).toHaveLength(1);
 });

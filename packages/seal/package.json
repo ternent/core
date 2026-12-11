@@ -1,7 +1,7 @@
 {
   "name": "@ternent/seal",
   "version": "0.7.0",
-  "description": "Detached Ed25519 proofs over content hashes",
+  "description": "Detached ML-DSA-65 proofs over content hashes",
   "keywords": [
     "integrity",
     "proof",

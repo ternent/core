@@ -1,4 +1,4 @@
-import { createIdentity, validatePublicIdentity, type PublicIdentityBundle } from "@ternent/identity";
+import { createIdentity, createMnemonicIdentity, validatePublicIdentity, type PublicIdentityBundle } from "@ternent/identity";
 import { createSealHash, createSealProof, type SealProof } from "@ternent/seal";
 import { encrypt, createKey, recipientFor, validateRecipient, type Recipient } from "@ternent/armour";
 import { createLedger, type History } from "@ternent/ledger";
@@ -17,6 +17,9 @@ await solid.push("https://pod.example/notes.json", "text", { revision: null });
 const strongRevision: string = pushed.revision;
 
 const alice = await createIdentity();
+await createMnemonicIdentity({ passphrase: "optional" });
+// @ts-expect-error recovery has one fixed 24-word form.
+await createMnemonicIdentity({ words: 12 });
 const publicIdentity: PublicIdentityBundle = alice.publicIdentity;
 const proof: SealProof = await createSealProof({
   signer: alice,

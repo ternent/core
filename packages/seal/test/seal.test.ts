@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, test } from "vite-plus/test";
-import { base64urlnopad, hex } from "@scure/base";
+import { base64urlnopad } from "@scure/base";
 import {
   createIdentity,
   restoreIdentity,
@@ -11,28 +11,16 @@ import * as api from "../src/index.js";
 import { createSealHash, createSealProof, verifySealProof, type SealProof } from "../src/index.js";
 
 const vectors = JSON.parse(readFileSync(new URL("vectors.json", import.meta.url), "utf8")) as {
-  rfc8032: { seedHex: string; proof: SealProof };
+  identity: { seedHex: string; proof: SealProof; signatureMessageUtf8: string };
   ledger: { subjectUtf8: string; signatureMessageUtf8: string; proof: SealProof }[];
 };
 const utf8 = (text: string) => new TextEncoder().encode(text);
 
-async function rfc8032Identity(): Promise<Identity> {
+async function fixtureIdentity(): Promise<Identity> {
   const { backup } = JSON.parse(
     readFileSync(new URL("../../identity/test/vectors.json", import.meta.url), "utf8"),
   );
-  const signer = backup;
-  return restoreIdentity(
-    JSON.stringify({
-      format: "ternent-identity",
-      version: "4",
-      algorithm: "Ed25519",
-      createdAt: "2026-01-01T00:00:00.000Z",
-      publicKey: signer.publicKey,
-      encryptionPublicKey: signer.encryptionPublicKey,
-      keyId: signer.keyId,
-      material: { kind: "seed", seed: base64urlnopad.encode(hex.decode(vectors.rfc8032.seedHex)) },
-    }),
-  );
+  return restoreIdentity(JSON.stringify(backup));
 }
 
 test("the public interface is the three Seal operations", () => {
@@ -40,14 +28,24 @@ test("the public interface is the three Seal operations", () => {
 });
 
 test("createSealHash is lowercase SHA-256 with a sha256: prefix", async () => {
-  expect(await createSealHash(new Uint8Array())).toBe(vectors.rfc8032.proof.subject.hash);
+  expect(await createSealHash(new Uint8Array())).toBe(vectors.identity.proof.subject.hash);
 });
 
 test("authoring reproduces the fixed proof vector byte for byte", async () => {
-  const identity = await rfc8032Identity();
-  const { createdAt, subject } = vectors.rfc8032.proof;
-  const proof = await createSealProof({ signer: identity, subject, createdAt });
-  expect(JSON.stringify(proof)).toBe(JSON.stringify(vectors.rfc8032.proof));
+  const identity = await fixtureIdentity();
+  const { createdAt, subject } = vectors.identity.proof;
+  const proof = await createSealProof({
+    signer: {
+      publicIdentity: identity.publicIdentity,
+      sign: async (message) => {
+        expect(new TextDecoder().decode(message)).toBe(vectors.identity.signatureMessageUtf8);
+        return base64urlnopad.decode(vectors.identity.proof.signature);
+      },
+    },
+    subject,
+    createdAt,
+  });
+  expect(JSON.stringify(proof)).toBe(JSON.stringify(vectors.identity.proof));
   expect(await verifySealProof(proof, new Uint8Array())).toEqual({
     valid: true,
     signatureValid: true,
@@ -78,7 +76,7 @@ test("the signing message matches the Ledger vector regardless of signer field o
 });
 
 test("tampering with any signed field or the bytes fails the matching check", async () => {
-  const { proof } = vectors.rfc8032;
+  const { proof } = vectors.identity;
   const bytes = new Uint8Array();
   const other = (await createIdentity()).publicIdentity;
   const flipped = base64urlnopad.decode(proof.signature);
@@ -103,7 +101,7 @@ test("tampering with any signed field or the bytes fails the matching check", as
 });
 
 test("malformed proofs verify as invalid without throwing", async () => {
-  const { proof } = vectors.rfc8032;
+  const { proof } = vectors.identity;
   const { signature: _signature, ...unsigned } = proof;
   for (const input of [
     null,
@@ -122,7 +120,7 @@ test("malformed proofs verify as invalid without throwing", async () => {
       ...proof,
       signer: {
         ...proof.signer,
-        encryptionPublicKey: (await rfc8032Identity()).publicIdentity.encryptionPublicKey,
+        encryptionPublicKey: (await fixtureIdentity()).publicIdentity.encryptionPublicKey,
       },
     },
     { ...proof, signature: `${proof.signature}=` },

@@ -157,6 +157,59 @@ await test("failed npm writes retain the package and safe error code without lea
   );
 });
 
+await test("failed npm writes recover stderr codes when JSON has no code", async () => {
+  for (const stdout of ["{}", "null", "", "not JSON"]) {
+    const adapter = createNpmRegistryAdapter({
+      authorize: () => undefined,
+      run: async () => ({
+        code: 1,
+        stdout,
+        stderr: "Authorization: Bearer private-secret\nnpm error code E503\n",
+      }),
+    });
+    await assert.rejects(
+      adapter.publish(pkg, resolve("retained/identity.tgz"), `candidate-${"a".repeat(64)}`),
+      (error) =>
+        error instanceof ReleaseError &&
+        error.message.includes("E503") &&
+        !/secret|Bearer|Authorization/.test(error.message),
+    );
+  }
+});
+
+await test("failed npm writes retain known provenance codes and redact unknown codes", async () => {
+  for (const code of [
+    "IDENTITY_TOKEN_READ_ERROR",
+    "IDENTITY_TOKEN_PARSE_ERROR",
+    "CA_CREATE_SIGNING_CERTIFICATE_ERROR",
+    "TLOG_CREATE_ENTRY_ERROR",
+    "TLOG_FETCH_ENTRY_ERROR",
+    "TSA_CREATE_TIMESTAMP_ERROR",
+    "TUF_INIT_CACHE_ERROR",
+    "TUF_REFRESH_METADATA_ERROR",
+    "TUF_READ_TARGET_ERROR",
+    "TUF_FIND_TARGET_ERROR",
+    "TUF_DOWNLOAD_TARGET_ERROR",
+    "PRIVATE_SECRET",
+  ]) {
+    const adapter = createNpmRegistryAdapter({
+      authorize: () => undefined,
+      run: async () => ({
+        code: 1,
+        stdout: JSON.stringify({ error: { code, summary: "Bearer private-secret" } }),
+        stderr: "Authorization: Bearer another-secret\n",
+      }),
+    });
+    await assert.rejects(
+      adapter.publish(pkg, resolve("retained/identity.tgz"), `candidate-${"a".repeat(64)}`),
+      (error) =>
+        error instanceof ReleaseError &&
+        error.message.endsWith(`(${code === "PRIVATE_SECRET" ? "UNKNOWN" : code})`) &&
+        !/secret|SECRET|Bearer|Authorization/.test(error.message),
+    );
+  }
+});
+
 await test("npm provenance uses the verified producer commit across workflow_run handoff", async () => {
   const sourceSha = "1".repeat(40);
   /** @type {NodeJS.ProcessEnv[]} */ const environments = [];
